@@ -1,0 +1,462 @@
+import fs from "node:fs";
+import path from "node:path";
+import { spawn } from "node:child_process";
+import { createCanvas } from "@napi-rs/canvas";
+
+const WIDTH = 1280;
+const HEIGHT = 720;
+
+function formatClock(ms) {
+  const safe = Math.max(0, Math.floor(ms / 1000));
+  const m = String(Math.floor(safe / 60)).padStart(2, "0");
+  const s = String(safe % 60).padStart(2, "0");
+  return `${m}:${s}`;
+}
+
+function getTrackTitle(track) {
+  return track?.title || track?.trackName || track?.name || "Track";
+}
+
+function getTrackArtist(track) {
+  return track?.artist || track?.artistName || "ARTIST";
+}
+
+function getActiveCue(cues, syncMs) {
+  for (let i = 0; i < cues.length; i++) {
+    const cue = cues[i];
+    if (syncMs >= cue.startMs && syncMs < cue.endMs) {
+      return { cue, index: i };
+    }
+  }
+  return { cue: null, index: -1 };
+}
+
+function getAnchorCueIndex(cues, syncMs) {
+  if (!Array.isArray(cues) || cues.length === 0) return -1;
+  const active = getActiveCue(cues, syncMs);
+  if (active.index !== -1) return active.index;
+
+  let lastStarted = -1;
+  for (let i = 0; i < cues.length; i++) {
+    if (syncMs >= cues[i].startMs) {
+      lastStarted = i;
+    } else {
+      break;
+    }
+  }
+  return lastStarted >= 0 ? lastStarted : 0;
+}
+
+function escapeJsString(str) {
+  return String(str || "")
+    .replace(/\\/g, "\\\\")
+    .replace(/"/g, '\\"');
+}
+
+function drawRoundedRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, r);
+  ctx.fill();
+}
+
+function drawEditorFrame(ctx, { cues, currentMs, syncMs, totalMs, track }) {
+  const trackTitle = getTrackTitle(track);
+  const trackArtist = getTrackArtist(track);
+  const safeCues = Array.isArray(cues) ? cues : [];
+
+  // Outer background
+  ctx.fillStyle = "#0b0f14";
+  ctx.fillRect(0, 0, WIDTH, HEIGHT);
+
+  // Code editor window
+  const padX = 48;
+  const padY = 40;
+  const boxW = WIDTH - padX * 2;
+  const boxH = HEIGHT - padY * 2;
+
+  ctx.fillStyle = "#0f161e";
+  drawRoundedRect(ctx, padX, padY, boxW, boxH, 16);
+
+  ctx.strokeStyle = "#1f2a37";
+  ctx.lineWidth = 2;
+  ctx.strokeRect(padX, padY, boxW, boxH);
+
+  // Top title bar
+  ctx.fillStyle = "#090d12";
+  drawRoundedRect(ctx, padX, padY, boxW, 48, [16, 16, 0, 0]);
+
+  // macOS-style traffic lights
+  const dots = [
+    { x: padX + 26, color: "#ff5f56" },
+    { x: padX + 50, color: "#ffbd2e" },
+    { x: padX + 74, color: "#27c93f" },
+  ];
+  for (const d of dots) {
+    ctx.beginPath();
+    ctx.arc(d.x, padY + 24, 7, 0, Math.PI * 2);
+    ctx.fillStyle = d.color;
+    ctx.fill();
+  }
+
+  // Title text
+  ctx.fillStyle = "#e5e7eb";
+  ctx.font = "bold 18px Consolas, 'Courier New', monospace";
+  ctx.fillText("player.js - node-lyrics-renderer", padX + 104, padY + 30);
+
+  // Track label & clock on top right (clock uses actual playback time currentMs)
+  const titleLabel = `${String(trackArtist).toUpperCase()} - ${trackTitle}  |  ${formatClock(
+    currentMs
+  )}`;
+  ctx.font = "16px Consolas, 'Courier New', monospace";
+  const labelW = ctx.measureText(titleLabel).width;
+  ctx.fillStyle = "#9ca3af";
+  ctx.fillText(titleLabel, padX + boxW - labelW - 24, padY + 30);
+
+  // Line number gutter
+  const gutterX = padX;
+  const gutterW = 68;
+  ctx.fillStyle = "#0b1117";
+  ctx.fillRect(gutterX, padY + 48, gutterW, boxH - 48);
+
+  // Subtle live activity meter strip along top of editor body
+  const pulse = 0.5 + 0.5 * Math.sin((currentMs / 1000) * Math.PI * 2);
+  ctx.fillStyle = `rgba(56, 189, 248, ${(0.08 + pulse * 0.08).toFixed(3)})`;
+  ctx.fillRect(gutterX + gutterW, padY + 48, boxW - gutterW, 2);
+
+  const { cue: activeCue, index: activeIndex } = getActiveCue(safeCues, syncMs);
+  const anchorIndex = getAnchorCueIndex(safeCues, syncMs);
+
+  // Smooth scroll offset within current cue so lines drift upward continuously
+  let scrollFrac = 0;
+  if (activeCue) {
+    const span = Math.max(1, activeCue.endMs - activeCue.startMs);
+    const rawFrac = Math.min(1, Math.max(0, (syncMs - activeCue.startMs) / span));
+    scrollFrac = Math.pow(rawFrac, 1.35) * 0.35;
+  } else if (anchorIndex >= 0 && safeCues[anchorIndex]) {
+    const prevCue = safeCues[anchorIndex];
+    const nextCue = safeCues[anchorIndex + 1];
+    if (nextCue && nextCue.startMs > prevCue.endMs) {
+      const gapFrac = Math.min(
+        1,
+        Math.max(0, (syncMs - prevCue.endMs) / (nextCue.startMs - prevCue.endMs))
+      );
+      scrollFrac = gapFrac * 0.65;
+    }
+  }
+
+  // Expanded code header block above the live lyric stream
+  const headerLines = [
+    {
+      num: 1,
+      text: `import { createLyricStream } from "./lrc-engine.js";`,
+      color: "#c084fc",
+      alpha: 0.85,
+    },
+    {
+      num: 2,
+      text: `// Node.js Live Lyric Stream - ${trackTitle}`,
+      color: "#6b7280",
+      alpha: 0.9,
+    },
+    {
+      num: 3,
+      text: `const trackMeta = { artist: "${escapeJsString(trackArtist)}", cues: ${safeCues.length} };`,
+      color: "#34d399",
+      alpha: 0.9,
+    },
+    {
+      num: 4,
+      text: `const runtime = { engine: "node", sync: "lrc-ms", cue: ${
+        activeIndex >= 0 ? activeIndex + 1 : 0
+      }/${safeCues.length}, clock: "${formatClock(currentMs)}" };`,
+      color: "#60a5fa",
+      alpha: 0.94,
+    },
+    {
+      num: 5,
+      text: `async function streamLyrics(trackMeta, runtime) {`,
+      color: "#38bdf8",
+      alpha: 0.96,
+    },
+    {
+      num: 6,
+      text: `  const state = { activeIndex: ${activeIndex}, syncMs: ${Math.round(syncMs)} };`,
+      color: "#93c5fd",
+      alpha: 0.92,
+    },
+  ];
+
+  const streamTopY = padY + 308;
+  const streamBottomY = padY + boxH - 134;
+  const rowHeight = 42;
+  const activeSlotOffset = 2; // Active cue sits near the middle of the visible stream
+
+  const gutterXInner = gutterX + gutterW;
+  const codeX = gutterXInner + 24;
+  const maxCodeW = boxW - gutterW - 48;
+
+  // Render static top header lines
+  headerLines.forEach((hl, i) => {
+    const y = padY + 86 + i * 31;
+    ctx.save();
+    ctx.globalAlpha = hl.alpha;
+
+    ctx.fillStyle = "#4b5563";
+    ctx.font = "16px Consolas, 'Courier New', monospace";
+    const numStr = String(hl.num);
+    ctx.fillText(numStr, gutterX + gutterW - 22 - ctx.measureText(numStr).width, y);
+
+    ctx.fillStyle = hl.color;
+    ctx.font = "18px Consolas, 'Courier New', monospace";
+    let headerStr = hl.text;
+    while (headerStr.length > 6 && ctx.measureText(headerStr).width > maxCodeW) {
+      headerStr = `${headerStr.slice(0, -4)}...`;
+    }
+    ctx.fillText(headerStr, codeX, y);
+    ctx.restore();
+  });
+
+  // Render scrolling window of cues (past lines above fading out, active in middle, upcoming below)
+  const visibleRadius = 5;
+  const startIdx = Math.max(0, anchorIndex - visibleRadius);
+  const endIdx = Math.min(safeCues.length - 1, anchorIndex + visibleRadius + 2);
+
+  for (let idx = startIdx; idx <= endIdx; idx++) {
+    const cue = safeCues[idx];
+    const relPos = idx - anchorIndex - scrollFrac;
+    const y = streamTopY + (relPos + activeSlotOffset) * rowHeight;
+
+    if (y < streamTopY - rowHeight * 1.4 || y > streamBottomY + rowHeight * 1.1) {
+      continue;
+    }
+
+    const isCurrent = idx === activeIndex && Boolean(activeCue);
+    const isPast = idx < activeIndex || (!isCurrent && syncMs >= cue.endMs);
+
+    // Compute smooth fade: older lines above fade out as they move higher
+    let alpha = 1;
+    if (relPos < activeSlotOffset) {
+      const distAbove = activeSlotOffset - relPos;
+      alpha = Math.max(0.12, 1 - distAbove * 0.24);
+    } else if (!isCurrent) {
+      const distBelow = relPos - activeSlotOffset;
+      alpha = Math.max(0.28, 0.78 - (distBelow - 1) * 0.16);
+    }
+
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, Math.max(0, alpha));
+
+    if (isCurrent) {
+      ctx.fillStyle = "rgba(245, 158, 11, 0.15)";
+      ctx.fillRect(padX, y - 26, boxW, 38);
+      ctx.fillStyle = "#f97316";
+      ctx.fillRect(padX, y - 26, 5, 38);
+    } else if (isPast) {
+      ctx.fillStyle = "rgba(148, 163, 184, 0.04)";
+      ctx.fillRect(gutterXInner, y - 24, boxW - gutterW, 34);
+    }
+
+    // Line number in gutter
+    ctx.fillStyle = isCurrent ? "#fbbf24" : isPast ? "#475569" : "#64748b";
+    ctx.font = "16px Consolas, 'Courier New', monospace";
+    const lineNumStr = String(headerLines.length + idx + 1);
+    ctx.fillText(
+      lineNumStr,
+      gutterX + gutterW - 22 - ctx.measureText(lineNumStr).width,
+      y
+    );
+
+    ctx.font = isCurrent
+      ? "bold 21px Consolas, 'Courier New', monospace"
+      : "19px Consolas, 'Courier New', monospace";
+
+    if (isCurrent) {
+      const span = Math.max(1, cue.endMs - cue.startMs);
+      const typingSpan = Math.max(450, span * 0.72);
+      const progressInCue = Math.min(
+        1,
+        Math.max(0, (syncMs - cue.startMs) / typingSpan)
+      );
+      const typedText = cue.text.slice(
+        0,
+        Math.max(1, Math.floor(cue.text.length * progressInCue))
+      );
+
+      const prefix = `    emit("${formatClock(cue.startMs)}", "`;
+      const suffix = `");`;
+      const safeTyped = escapeJsString(typedText);
+
+      ctx.fillStyle = "#c084fc";
+      ctx.fillText(prefix, codeX, y);
+      const prefixW = ctx.measureText(prefix).width;
+
+      ctx.fillStyle = "#fbbf24";
+      ctx.fillText(safeTyped, codeX + prefixW, y);
+      const typedW = ctx.measureText(safeTyped).width;
+
+      // Blinking cursor on active line
+      if (Math.floor(currentMs / 350) % 2 === 0) {
+        ctx.fillStyle = "#f97316";
+        ctx.fillRect(codeX + prefixW + typedW + 2, y - 18, 3, 24);
+      }
+
+      ctx.fillStyle = "#c084fc";
+      ctx.fillText(suffix, codeX + prefixW + typedW + 7, y);
+    } else {
+      const previewLine = isPast
+        ? `    // [${formatClock(cue.startMs)}] ${cue.text}`
+        : `    // queue[${idx}] [${formatClock(cue.startMs)}] ${cue.text}`;
+      ctx.fillStyle = isPast ? "#94a3b8" : "#6b7280";
+
+      let displayStr = previewLine;
+      while (displayStr.length > 6 && ctx.measureText(displayStr).width > maxCodeW) {
+        displayStr = `${displayStr.slice(0, -4)}...`;
+      }
+      ctx.fillText(displayStr, codeX, y);
+    }
+
+    ctx.restore();
+  }
+
+  // Closing function code lines just above the bottom telemetry bar
+  const closeLines = [
+    {
+      text: `  return { ok: true, cueIndex: ${activeIndex}, t: "${formatClock(currentMs)}" };`,
+      color: "#60a5fa",
+    },
+    {
+      text: `}`,
+      color: "#38bdf8",
+    },
+  ];
+
+  closeLines.forEach((cl, i) => {
+    const cy = padY + boxH - 102 + i * 24;
+    const cNum = headerLines.length + safeCues.length + i + 1;
+    ctx.fillStyle = "#4b5563";
+    ctx.font = "15px Consolas, 'Courier New', monospace";
+    const numStr = String(cNum);
+    ctx.fillText(numStr, gutterX + gutterW - 22 - ctx.measureText(numStr).width, cy);
+
+    ctx.fillStyle = cl.color;
+    ctx.font = "17px Consolas, 'Courier New', monospace";
+    ctx.fillText(cl.text, codeX, cy);
+  });
+
+  // Subtle bottom status / telemetry strip inside editor window
+  const footerY = padY + boxH - 54;
+  ctx.fillStyle = "#0b1117";
+  ctx.fillRect(padX, footerY - 14, boxW, 30);
+
+  const statusText = activeCue
+    ? `ACTIVE CUE #${activeIndex + 1}/${safeCues.length}  |  WINDOW ${formatClock(
+        activeCue.startMs
+      )} -> ${formatClock(activeCue.endMs)}  |  SYNC ${Math.round(syncMs)}ms`
+    : `IDLE / BETWEEN CUES  |  SYNC ${Math.round(syncMs)}ms  |  TOTAL ${formatClock(
+        totalMs
+      )}`;
+  ctx.font = "15px Consolas, 'Courier New', monospace";
+  ctx.fillStyle = activeCue ? "#38bdf8" : "#6b7280";
+  ctx.fillText(statusText, codeX, footerY + 6);
+
+  // Progress bar aligned to actual audio duration (currentMs / totalMs)
+  const barX = padX + 24;
+  const barY = padY + boxH - 22;
+  const barW = boxW - 48;
+  const barH = 6;
+  const ratio = Math.min(1, Math.max(0, currentMs / Math.max(1, totalMs)));
+
+  ctx.fillStyle = "#1f2937";
+  ctx.fillRect(barX, barY, barW, barH);
+  ctx.fillStyle = "#22c55e";
+  ctx.fillRect(barX, barY, barW * ratio, barH);
+}
+
+export async function renderCodeEditorLyricVideo({
+  cues,
+  track,
+  audioPath,
+  outputPath,
+  durationSec,
+  fps = 15,
+  offsetMs = 0,
+}) {
+  fs.mkdirSync(path.dirname(path.resolve(outputPath)), { recursive: true });
+
+  const trackTitle = getTrackTitle(track);
+  const totalSec = Math.max(1, Number(durationSec) || Number(track?.durationSec) || 60);
+  const totalMs = totalSec * 1000;
+  const totalFrames = Math.ceil(totalSec * fps);
+
+  console.log(
+    `[render] start: "${trackTitle}" | totalSec=${totalSec} | fps=${fps} | offsetMs=${offsetMs} | frames=${totalFrames}`
+  );
+
+  const canvas = createCanvas(WIDTH, HEIGHT);
+  const ctx = canvas.getContext("2d");
+
+  const ffmpegArgs = [
+    "-y",
+    "-f",
+    "rawvideo",
+    "-pix_fmt",
+    "rgba",
+    "-s",
+    `${WIDTH}x${HEIGHT}`,
+    "-r",
+    String(fps),
+    "-i",
+    "pipe:0",
+    "-i",
+    audioPath,
+    "-c:v",
+    "libx264",
+    "-pix_fmt",
+    "yuv420p",
+    "-preset",
+    "veryfast",
+    "-c:a",
+    "aac",
+    "-b:a",
+    "128k",
+    "-shortest",
+    outputPath,
+  ];
+
+  const ffmpeg = spawn("ffmpeg", ffmpegArgs, { stdio: ["pipe", "ignore", "pipe"] });
+  let stderrLog = "";
+  ffmpeg.stderr.on("data", (chunk) => {
+    stderrLog += chunk.toString();
+  });
+
+  const done = new Promise((resolve, reject) => {
+    ffmpeg.on("error", reject);
+    ffmpeg.on("close", (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(`FFmpeg exited with code ${code}: ${stderrLog.slice(-400)}`));
+    });
+  });
+
+  for (let frame = 0; frame < totalFrames; frame++) {
+    const currentMs = (frame / fps) * 1000;
+    const syncMs = Math.max(0, currentMs - offsetMs);
+
+    drawEditorFrame(ctx, { cues, currentMs, syncMs, totalMs, track });
+
+    const buf = canvas.data();
+    if (!ffmpeg.stdin.write(buf)) {
+      await new Promise((r) => ffmpeg.stdin.once("drain", r));
+    }
+  }
+
+  ffmpeg.stdin.end();
+  await done;
+
+  return {
+    outputPath,
+    durationSec: totalSec,
+    fps,
+    offsetMs,
+    frames: totalFrames,
+  };
+}

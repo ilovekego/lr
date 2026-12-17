@@ -1,0 +1,206 @@
+import express from "express";
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import { fetchSongLyrics } from "./lyricsService.js";
+import {
+  searchMusicTrack,
+  resolveAudioDownloadUrl,
+  downloadAudioToFile,
+} from "./musicService.js";
+import { renderCodeEditorLyricVideo } from "./videoRenderer.js";
+
+const app = express();
+const PORT = process.env.PORT || 3000;
+
+app.use(express.json());
+
+// In-memory job tracker for background video renders
+const jobs = new Map();
+
+app.get("/api/lyrics", async (req, res) => {
+  const q = String(req.query.q || "").trim();
+  console.log("[/api/lyrics] query:", q);
+
+  if (!q) {
+    return res.status(400).json({ error: "Missing required query parameter: q" });
+  }
+
+  try {
+    const data = await fetchSongLyrics(q);
+    console.log("[/api/lyrics] found:", data.found, "cues:", data.cues?.length || 0);
+
+    if (!data.found) {
+      return res.status(404).json({ error: "No lyrics found", query: q });
+    }
+    return res.json(data);
+  } catch (err) {
+    console.error("[/api/lyrics] error:", err);
+    return res.status(502).json({ error: err.message });
+  }
+});
+
+app.get("/api/music/search", async (req, res) => {
+  const q = String(req.query.q || "").trim();
+  const durationSec = req.query.durationSec ? Number(req.query.durationSec) : null;
+
+  if (!q) {
+    return res.status(400).json({ error: "Missing required query parameter: q" });
+  }
+
+  try {
+    const data = await searchMusicTrack(q, durationSec);
+    return res.json(data);
+  } catch (err) {
+    console.error("[/api/music/search] error:", err);
+    return res.status(502).json({ error: err.message });
+  }
+});
+
+app.post("/api/render", (req, res) => {
+  const q = String(req.body?.q || req.query?.q || "").trim();
+  const fps = Math.min(30, Math.max(10, Number(req.body?.fps) || 15));
+  const quality = String(req.body?.quality || "128");
+  const durationSec = req.body?.durationSec ? Number(req.body.durationSec) : null;
+  const offsetMs = Number(req.body?.offsetMs) || 0;
+
+  if (!q) {
+    return res.status(400).json({ error: "Missing song query 'q'" });
+  }
+
+  const jobId = crypto.randomUUID();
+  const job = {
+    jobId,
+    query: q,
+    offsetMs,
+    status: "queued",
+    createdAt: new Date().toISOString(),
+    syncWarning: null,
+    track: null,
+    outputPath: null,
+    meta: null,
+    error: null,
+  };
+  jobs.set(jobId, job);
+
+  // Return 202 immediately so long FFmpeg renders never time out HTTP clients
+  res.status(202).json({
+    jobId,
+    status: job.status,
+    offsetMs,
+    statusUrl: `/api/jobs/${jobId}`,
+    videoUrl: `/api/jobs/${jobId}/video`,
+  });
+
+  (async () => {
+    const tmpAudio = path.resolve("./tmp", `${jobId}.mp3`);
+    const outVideo = path.resolve("./out", `${jobId}.mp4`);
+
+    try {
+      job.status = "fetching";
+      const lyricsData = await fetchSongLyrics(q);
+      if (!lyricsData.found) {
+        throw new Error(`No lyrics found for "${q}"`);
+      }
+
+      const rawLastCueEndSec =
+        Array.isArray(lyricsData.cues) && lyricsData.cues.length > 0
+          ? Math.ceil(lyricsData.cues[lyricsData.cues.length - 1].endMs / 1000)
+          : null;
+      const lastCueEndSec = rawLastCueEndSec ? rawLastCueEndSec + 15 : null;
+      const trackDur = Number(lyricsData.track?.durationSec) || null;
+      const referenceDurationSec =
+        trackDur && lastCueEndSec && Math.abs(trackDur - lastCueEndSec) > 45
+          ? lastCueEndSec
+          : trackDur || lastCueEndSec;
+
+      const lyricsTitle =
+        lyricsData.track?.title || lyricsData.track?.trackName || lyricsData.track?.name || q;
+      const lyricsArtist = lyricsData.track?.artist || lyricsData.track?.artistName || "unknown";
+      console.log(
+        `[job ${jobId}] lyrics loaded: "${lyricsArtist} - ${lyricsTitle}" | cues=${lyricsData.cues?.length || 0} | trackDur=${lyricsData.track?.durationSec ?? "n/a"}s | lastCueEnd=${lastCueEndSec ?? "n/a"}s | refDur=${referenceDurationSec ?? "n/a"}s`
+      );
+
+      const musicData = await searchMusicTrack(q, referenceDurationSec, {
+        maxDiffSec: 5,
+        strict: true,
+      });
+      if (!musicData.found || !musicData.track?.watchUrl) {
+        throw new Error(
+          musicData.syncWarning || `No matching music track found for "${q}"`
+        );
+      }
+
+      job.syncWarning = musicData.syncWarning;
+      job.track = {
+        lyricsTrack: lyricsData.track,
+        musicTrack: musicData.track,
+        durationDiffSec: musicData.durationDiffSec,
+      };
+      console.log(
+        `[job ${jobId}] picked: "${musicData.track.title}" (${musicData.track.durationSec}s) | ${musicData.track.watchUrl} | diff=${musicData.durationDiffSec}s`
+      );
+
+      const resolved = await resolveAudioDownloadUrl(musicData.track.watchUrl, quality);
+
+      job.status = "downloading";
+      await downloadAudioToFile(resolved.downloadUrl, tmpAudio);
+
+      job.status = "rendering";
+      const result = await renderCodeEditorLyricVideo({
+        cues: lyricsData.cues,
+        track: lyricsData.track,
+        audioPath: tmpAudio,
+        outputPath: outVideo,
+        durationSec:
+          durationSec || musicData.track.durationSec || lyricsData.track.durationSec,
+        fps,
+        offsetMs,
+      });
+
+      job.status = "done";
+      job.outputPath = result.outputPath;
+      job.meta = {
+        ...result,
+        audioQuality: resolved.quality,
+        cdn: resolved.cdn,
+      };
+      console.log(`[job ${jobId}] completed -> ${result.outputPath}`);
+    } catch (err) {
+      job.status = "failed";
+      job.error = err.message;
+      console.error(`[job ${jobId}] failed:`, err);
+    } finally {
+      if (fs.existsSync(tmpAudio)) {
+        fs.unlink(tmpAudio, () => {});
+      }
+    }
+  })();
+});
+
+app.get("/api/jobs/:jobId", (req, res) => {
+  const job = jobs.get(req.params.jobId);
+  if (!job) {
+    return res.status(404).json({ error: "Job not found" });
+  }
+  return res.json(job);
+});
+
+app.get("/api/jobs/:jobId/video", (req, res) => {
+  const job = jobs.get(req.params.jobId);
+  if (!job) {
+    return res.status(404).json({ error: "Job not found" });
+  }
+  if (job.status !== "done" || !job.outputPath || !fs.existsSync(job.outputPath)) {
+    return res.status(409).json({
+      error: "Video not ready yet",
+      status: job.status,
+      ...(job.error ? { detail: job.error } : {}),
+    });
+  }
+  return res.sendFile(job.outputPath);
+});
+
+app.listen(PORT, () => {
+  console.log(`Lyrics + Video service listening on http://localhost:${PORT}`);
+});
