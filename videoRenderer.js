@@ -53,6 +53,15 @@ function escapeJsString(str) {
     .replace(/"/g, '\\"');
 }
 
+function fitText(ctx, text, maxWidth, suffix = "…") {
+  let value = String(text || "");
+  if (ctx.measureText(value).width <= maxWidth) return value;
+  while (value.length > 1 && ctx.measureText(`${value}${suffix}`).width > maxWidth) {
+    value = value.slice(0, -1);
+  }
+  return `${value}${suffix}`;
+}
+
 function drawRoundedRect(ctx, x, y, w, h, r) {
   ctx.beginPath();
   ctx.roundRect(x, y, w, h, r);
@@ -100,14 +109,14 @@ function drawEditorFrame(ctx, { cues, currentMs, syncMs, totalMs, track }) {
 
   // Title text
   ctx.fillStyle = "#e5e7eb";
-  ctx.font = "bold 18px Consolas, 'Courier New', monospace";
+  ctx.font = "bold 22px Consolas, 'Courier New', monospace";
   ctx.fillText("player.js - node-lyrics-renderer", padX + 104, padY + 30);
 
   // Track label & clock on top right (clock uses actual playback time currentMs)
   const titleLabel = `${String(trackArtist).toUpperCase()} - ${trackTitle}  |  ${formatClock(
     currentMs
   )}`;
-  ctx.font = "16px Consolas, 'Courier New', monospace";
+  ctx.font = "19px Consolas, 'Courier New', monospace";
   const labelW = ctx.measureText(titleLabel).width;
   ctx.fillStyle = "#9ca3af";
   ctx.fillText(titleLabel, padX + boxW - labelW - 24, padY + 30);
@@ -202,16 +211,13 @@ function drawEditorFrame(ctx, { cues, currentMs, syncMs, totalMs, track }) {
     ctx.globalAlpha = hl.alpha;
 
     ctx.fillStyle = "#4b5563";
-    ctx.font = "16px Consolas, 'Courier New', monospace";
+    ctx.font = "19px Consolas, 'Courier New', monospace";
     const numStr = String(hl.num);
     ctx.fillText(numStr, gutterX + gutterW - 22 - ctx.measureText(numStr).width, y);
 
     ctx.fillStyle = hl.color;
-    ctx.font = "18px Consolas, 'Courier New', monospace";
-    let headerStr = hl.text;
-    while (headerStr.length > 6 && ctx.measureText(headerStr).width > maxCodeW) {
-      headerStr = `${headerStr.slice(0, -4)}...`;
-    }
+    ctx.font = "22px Consolas, 'Courier New', monospace";
+    const headerStr = fitText(ctx, hl.text, maxCodeW);
     ctx.fillText(headerStr, codeX, y);
     ctx.restore();
   });
@@ -258,7 +264,7 @@ function drawEditorFrame(ctx, { cues, currentMs, syncMs, totalMs, track }) {
 
     // Line number in gutter
     ctx.fillStyle = isCurrent ? "#fbbf24" : isPast ? "#475569" : "#64748b";
-    ctx.font = "16px Consolas, 'Courier New', monospace";
+    ctx.font = "19px Consolas, 'Courier New', monospace";
     const lineNumStr = String(headerLines.length + idx + 1);
     ctx.fillText(
       lineNumStr,
@@ -267,8 +273,8 @@ function drawEditorFrame(ctx, { cues, currentMs, syncMs, totalMs, track }) {
     );
 
     ctx.font = isCurrent
-      ? "bold 21px Consolas, 'Courier New', monospace"
-      : "19px Consolas, 'Courier New', monospace";
+      ? "bold 29px Consolas, 'Courier New', monospace"
+      : "25px Consolas, 'Courier New', monospace";
 
     if (isCurrent) {
       const span = Math.max(1, cue.endMs - cue.startMs);
@@ -284,11 +290,14 @@ function drawEditorFrame(ctx, { cues, currentMs, syncMs, totalMs, track }) {
 
       const prefix = `    emit("${formatClock(cue.startMs)}", "`;
       const suffix = `");`;
-      const safeTyped = escapeJsString(typedText);
+      let safeTyped = escapeJsString(typedText);
 
       ctx.fillStyle = "#c084fc";
       ctx.fillText(prefix, codeX, y);
       const prefixW = ctx.measureText(prefix).width;
+
+      const availableTextWidth = Math.max(80, maxCodeW - ctx.measureText(prefix).width - ctx.measureText(suffix).width - 12);
+      safeTyped = fitText(ctx, safeTyped, availableTextWidth);
 
       ctx.fillStyle = "#fbbf24";
       ctx.fillText(safeTyped, codeX + prefixW, y);
@@ -308,10 +317,7 @@ function drawEditorFrame(ctx, { cues, currentMs, syncMs, totalMs, track }) {
         : `    // queue[${idx}] [${formatClock(cue.startMs)}] ${cue.text}`;
       ctx.fillStyle = isPast ? "#94a3b8" : "#6b7280";
 
-      let displayStr = previewLine;
-      while (displayStr.length > 6 && ctx.measureText(displayStr).width > maxCodeW) {
-        displayStr = `${displayStr.slice(0, -4)}...`;
-      }
+      const displayStr = fitText(ctx, previewLine, maxCodeW);
       ctx.fillText(displayStr, codeX, y);
     }
 
@@ -334,13 +340,13 @@ function drawEditorFrame(ctx, { cues, currentMs, syncMs, totalMs, track }) {
     const cy = padY + boxH - 102 + i * 24;
     const cNum = headerLines.length + safeCues.length + i + 1;
     ctx.fillStyle = "#4b5563";
-    ctx.font = "15px Consolas, 'Courier New', monospace";
+    ctx.font = "19px Consolas, 'Courier New', monospace";
     const numStr = String(cNum);
     ctx.fillText(numStr, gutterX + gutterW - 22 - ctx.measureText(numStr).width, cy);
 
     ctx.fillStyle = cl.color;
-    ctx.font = "17px Consolas, 'Courier New', monospace";
-    ctx.fillText(cl.text, codeX, cy);
+    ctx.font = "21px Consolas, 'Courier New', monospace";
+    ctx.fillText(fitText(ctx, cl.text, maxCodeW), codeX, cy);
   });
 
   // Subtle bottom status / telemetry strip inside editor window
@@ -355,7 +361,7 @@ function drawEditorFrame(ctx, { cues, currentMs, syncMs, totalMs, track }) {
     : `IDLE / BETWEEN CUES  |  SYNC ${Math.round(syncMs)}ms  |  TOTAL ${formatClock(
         totalMs
       )}`;
-  ctx.font = "15px Consolas, 'Courier New', monospace";
+  ctx.font = "18px Consolas, 'Courier New', monospace";
   ctx.fillStyle = activeCue ? "#38bdf8" : "#6b7280";
   ctx.fillText(statusText, codeX, footerY + 6);
 

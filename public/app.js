@@ -39,6 +39,13 @@ function parseTime(value) {
   if (parts.length === 3 && parts.every(Number.isFinite)) return parts[0] * 3600 + parts[1] * 60 + parts[2];
   return NaN;
 }
+function getDurationHint(lyrics) {
+  const trackDuration = Number(lyrics?.track?.durationSec) || null;
+  const cues = Array.isArray(lyrics?.cues) ? lyrics.cues : [];
+  const cueEnd = cues.length ? Math.ceil(Number(cues[cues.length - 1].endMs || 0) / 1000) + 15 : null;
+  if (trackDuration && cueEnd && Math.abs(trackDuration - cueEnd) > 45) return cueEnd;
+  return trackDuration || cueEnd || null;
+}
 function setBusy(button, busy, label) {
   button.disabled = busy;
   if (busy) button.dataset.original = button.innerHTML;
@@ -94,10 +101,9 @@ form.addEventListener('submit', async (event) => {
   setBusy(form.querySelector('button[type="submit"]'), true, 'Searching…');
   $('#connection-status').innerHTML = '<i></i> Searching';
   try {
-    const [lyrics, music] = await Promise.all([
-      getJson(`/api/lyrics?q=${encodeURIComponent(q)}`),
-      getJson(`/api/music/search?q=${encodeURIComponent(q)}`),
-    ]);
+    const lyrics = await getJson(`/api/lyrics?q=${encodeURIComponent(q)}`);
+    const durationHint = getDurationHint(lyrics);
+    const music = await getJson(`/api/music/search?q=${encodeURIComponent(q)}${durationHint ? `&durationSec=${durationHint}` : ''}`);
     if (!music.found || !music.track) throw new Error(music.syncWarning || 'No matching audio track was found.');
     renderTrackPreview(lyrics, music);
     setFeedback(searchFeedback, 'Track found. Choose a full video or frame a custom section.', 'success');
