@@ -380,16 +380,26 @@ export async function renderCodeEditorLyricVideo({
   durationSec,
   fps = 15,
   offsetMs = 0,
+  startSec = 0,
+  endSec = null,
 }) {
   fs.mkdirSync(path.dirname(path.resolve(outputPath)), { recursive: true });
 
   const trackTitle = getTrackTitle(track);
-  const totalSec = Math.max(1, Number(durationSec) || Number(track?.durationSec) || 60);
+  const safeStartSec = Math.max(0, Number(startSec) || 0);
+  const requestedEndSec = endSec === null || endSec === undefined ? null : Number(endSec);
+  const fallbackDuration = Number(durationSec) || Number(track?.durationSec) || 60;
+  const totalSec = Math.max(
+    1,
+    requestedEndSec !== null && Number.isFinite(requestedEndSec)
+      ? requestedEndSec - safeStartSec
+      : fallbackDuration
+  );
   const totalMs = totalSec * 1000;
   const totalFrames = Math.ceil(totalSec * fps);
 
   console.log(
-    `[render] start: "${trackTitle}" | totalSec=${totalSec} | fps=${fps} | offsetMs=${offsetMs} | frames=${totalFrames}`
+    `[render] start: "${trackTitle}" | totalSec=${totalSec} | startSec=${safeStartSec} | endSec=${requestedEndSec ?? "audio end"} | fps=${fps} | offsetMs=${offsetMs} | frames=${totalFrames}`
   );
 
   const canvas = createCanvas(WIDTH, HEIGHT);
@@ -407,6 +417,8 @@ export async function renderCodeEditorLyricVideo({
     String(fps),
     "-i",
     "pipe:0",
+    "-ss",
+    String(safeStartSec),
     "-i",
     audioPath,
     "-c:v",
@@ -419,6 +431,8 @@ export async function renderCodeEditorLyricVideo({
     "aac",
     "-b:a",
     "128k",
+    "-t",
+    String(totalSec),
     "-shortest",
     outputPath,
   ];
@@ -439,7 +453,7 @@ export async function renderCodeEditorLyricVideo({
 
   for (let frame = 0; frame < totalFrames; frame++) {
     const currentMs = (frame / fps) * 1000;
-    const syncMs = Math.max(0, currentMs - offsetMs);
+    const syncMs = Math.max(0, safeStartSec * 1000 + currentMs - offsetMs);
 
     drawEditorFrame(ctx, { cues, currentMs, syncMs, totalMs, track });
 
@@ -457,6 +471,8 @@ export async function renderCodeEditorLyricVideo({
     durationSec: totalSec,
     fps,
     offsetMs,
+    startSec: safeStartSec,
+    endSec: requestedEndSec,
     frames: totalFrames,
   };
 }

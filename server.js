@@ -14,6 +14,7 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 
 app.use(express.json());
+app.use(express.static(path.resolve("./public")));
 
 // In-memory job tracker for background video renders
 const jobs = new Map();
@@ -63,9 +64,23 @@ app.post("/api/render", (req, res) => {
   const quality = String(req.body?.quality || "128");
   const durationSec = req.body?.durationSec ? Number(req.body.durationSec) : null;
   const offsetMs = Number(req.body?.offsetMs) || 0;
+  const startSecRaw = req.body?.startSec ?? req.body?.start ?? req.body?.trimStartSec;
+  const endSecRaw = req.body?.endSec ?? req.body?.end ?? req.body?.trimEndSec;
+  const startSec = startSecRaw === undefined || startSecRaw === null || startSecRaw === ""
+    ? 0
+    : Number(startSecRaw);
+  const endSec = endSecRaw === undefined || endSecRaw === null || endSecRaw === ""
+    ? null
+    : Number(endSecRaw);
 
   if (!q) {
     return res.status(400).json({ error: "Missing song query 'q'" });
+  }
+  if (!Number.isFinite(startSec) || startSec < 0) {
+    return res.status(400).json({ error: "startSec must be a non-negative number" });
+  }
+  if (endSec !== null && (!Number.isFinite(endSec) || endSec <= startSec)) {
+    return res.status(400).json({ error: "endSec must be greater than startSec" });
   }
 
   const jobId = crypto.randomUUID();
@@ -73,6 +88,8 @@ app.post("/api/render", (req, res) => {
     jobId,
     query: q,
     offsetMs,
+    startSec,
+    endSec,
     status: "queued",
     createdAt: new Date().toISOString(),
     syncWarning: null,
@@ -88,6 +105,8 @@ app.post("/api/render", (req, res) => {
     jobId,
     status: job.status,
     offsetMs,
+    startSec,
+    endSec,
     statusUrl: `/api/jobs/${jobId}`,
     videoUrl: `/api/jobs/${jobId}/video`,
   });
@@ -147,15 +166,20 @@ app.post("/api/render", (req, res) => {
       await downloadAudioToFile(resolved.downloadUrl, tmpAudio);
 
       job.status = "rendering";
+      const sourceDurationSec = durationSec || musicData.track.durationSec || lyricsData.track.durationSec;
+      const renderDurationSec = endSec !== null
+        ? endSec - startSec
+        : durationSec || (sourceDurationSec ? Math.max(0, sourceDurationSec - startSec) : null);
       const result = await renderCodeEditorLyricVideo({
         cues: lyricsData.cues,
         track: lyricsData.track,
         audioPath: tmpAudio,
         outputPath: outVideo,
-        durationSec:
-          durationSec || musicData.track.durationSec || lyricsData.track.durationSec,
+        durationSec: renderDurationSec,
         fps,
         offsetMs,
+        startSec,
+        endSec,
       });
 
       job.status = "done";

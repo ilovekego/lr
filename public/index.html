@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#08111f" />
+    <title>Lyric Motion Studio</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="noise" aria-hidden="true"></div>
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="Lyric Motion Studio home"><span class="brand-mark">LM</span><span>Lyric Motion <em>Studio</em></span></a>
+      <div class="topbar-note"><span class="live-dot"></span> Render locally in your browser</div>
+    </header>
+
+    <main class="page-shell">
+      <section class="hero">
+        <div class="eyebrow">CODED IN SOUND <span></span> MP4 EXPORT</div>
+        <h1>Turn a song into a<br /><strong>living code editor.</strong></h1>
+        <p class="hero-copy">Find a clean audio match, choose the exact section you want, and export a lyric video with a cinematic developer aesthetic.</p>
+      </section>
+
+      <section class="studio-card" aria-labelledby="studio-title">
+        <div class="card-topline"><div><span class="step-label">01 / FIND A TRACK</span><h2 id="studio-title">What should we render?</h2></div><span class="status-pill" id="connection-status"><i></i> Ready</span></div>
+        <form id="search-form" class="search-row">
+          <label class="sr-only" for="query">Song title or artist</label>
+          <div class="search-input-wrap"><span class="search-icon">⌕</span><input id="query" name="query" type="search" autocomplete="off" placeholder="Try “We Live We Love We Lie”" required /><button type="button" id="clear-query" class="clear-button" aria-label="Clear search">×</button></div>
+          <button class="primary-button" type="submit"><span>Search track</span><span class="button-arrow">↗</span></button>
+        </form>
+        <div id="search-feedback" class="feedback" role="status" aria-live="polite"></div>
+        <div id="track-preview" class="track-preview hidden"></div>
+      </section>
+
+      <section id="render-panel" class="studio-card render-panel hidden" aria-labelledby="render-title">
+        <div class="card-topline"><div><span class="step-label">02 / FRAME THE MOMENT</span><h2 id="render-title">Choose your cut</h2></div><span class="duration-badge" id="source-duration">Source duration —</span></div>
+        <div class="mode-toggle" role="group" aria-label="Video length mode"><button type="button" class="mode-button active" data-mode="full">Full video</button><button type="button" class="mode-button" data-mode="custom">Custom start / stop</button></div>
+        <div id="custom-fields" class="time-grid hidden">
+          <label>Start time <span>seconds or mm:ss</span><input id="start-time" inputmode="decimal" placeholder="0:00" value="0:00" /></label>
+          <label>Stop time <span>leave blank for end</span><input id="end-time" inputmode="decimal" placeholder="3:45" /></label>
+        </div>
+        <div class="advanced-grid">
+          <label>Frame rate<select id="fps"><option value="15" selected>15 fps · Balanced</option><option value="24">24 fps · Smooth</option><option value="30">30 fps · Crisp</option></select></label>
+          <label>Audio quality<select id="quality"><option value="128" selected>128 kbps · Standard</option><option value="192">192 kbps · High</option><option value="256">256 kbps · Max</option></select></label>
+          <label>Sync offset <span>milliseconds</span><input id="offset" type="number" value="0" step="50" /></label>
+        </div>
+        <div id="render-feedback" class="feedback" role="status" aria-live="polite"></div>
+        <button id="render-button" class="render-button" type="button"><span class="render-icon">✦</span><span>Generate lyric video</span><span class="button-arrow">↗</span></button>
+      </section>
+
+      <section id="progress-panel" class="studio-card progress-panel hidden" aria-labelledby="progress-title">
+        <div class="progress-heading"><div><span class="step-label">03 / BUILDING YOUR VIDEO</span><h2 id="progress-title">The studio is working</h2></div><span id="progress-percent" class="progress-percent">—</span></div>
+        <div class="progress-track"><div id="progress-bar" class="progress-bar"></div></div>
+        <div class="progress-meta"><span id="progress-stage">Preparing render…</span><span id="progress-time">Please keep this tab open</span></div>
+        <div id="progress-log" class="progress-log"><div class="log-line active"><span></span> Establishing render session</div></div>
+      </section>
+
+      <section id="video-panel" class="video-panel hidden" aria-labelledby="video-title">
+        <div class="video-heading"><div><span class="step-label">04 / YOUR EXPORT IS READY</span><h2 id="video-title">Press play when ready.</h2></div><a id="download-button" class="download-button" href="#" download><span>Download MP4</span><span>↓</span></a></div>
+        <div class="video-frame"><video id="result-video" controls playsinline preload="metadata"></video><div id="video-loading" class="video-loading"><div class="spinner"></div><span>Preparing player…</span></div></div>
+        <div class="video-caption"><span id="video-name">Lyric Motion export</span><span id="video-details">MP4 · Ready to download</span></div>
+      </section>
+
+      <p class="privacy-note"><span>⌁</span> Lyrics are used behind the scenes to synchronize your render. No raw lyric text is displayed here.</p>
+    </main>
+    <footer><span>LYRIC MOTION STUDIO</span><span>Built for the moments between the lines.</span></footer>
+    <script src="/app.js" defer></script>
+  </body>
+</html>
