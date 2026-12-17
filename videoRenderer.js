@@ -62,6 +62,31 @@ function fitText(ctx, text, maxWidth, suffix = "…") {
   return `${value}${suffix}`;
 }
 
+function wrapWords(ctx, text, maxWidth, maxLines = 3) {
+  const words = String(text || "").split(/\s+/).filter(Boolean);
+  const lines = [];
+  let current = "";
+
+  for (let index = 0; index < words.length; index += 1) {
+    const word = words[index];
+    const candidate = current ? `${current} ${word}` : word;
+    if (current && ctx.measureText(candidate).width > maxWidth) {
+      lines.push(current);
+      current = word;
+      if (lines.length === maxLines - 1) {
+        const remaining = [current, ...words.slice(index + 1)].join(" ");
+        lines.push(fitText(ctx, remaining, maxWidth));
+        return lines;
+      }
+    } else {
+      current = candidate;
+    }
+  }
+
+  if (current) lines.push(current);
+  return lines.slice(0, maxLines);
+}
+
 function drawRoundedRect(ctx, x, y, w, h, r) {
   ctx.beginPath();
   ctx.roundRect(x, y, w, h, r);
@@ -195,10 +220,10 @@ function drawEditorFrame(ctx, { cues, currentMs, syncMs, totalMs, track }) {
     },
   ];
 
-  const streamTopY = padY + 308;
+  const streamTopY = padY + 300;
   const streamBottomY = padY + boxH - 134;
-  const rowHeight = 42;
-  const activeSlotOffset = 2; // Active cue sits near the middle of the visible stream
+  const rowHeight = 72;
+  const activeSlotOffset = 1.1; // Active cue sits near the middle of the visible stream
 
   const gutterXInner = gutterX + gutterW;
   const codeX = gutterXInner + 24;
@@ -254,9 +279,9 @@ function drawEditorFrame(ctx, { cues, currentMs, syncMs, totalMs, track }) {
 
     if (isCurrent) {
       ctx.fillStyle = "rgba(245, 158, 11, 0.15)";
-      ctx.fillRect(padX, y - 26, boxW, 38);
+      ctx.fillRect(padX, y - 42, boxW, 112);
       ctx.fillStyle = "#f97316";
-      ctx.fillRect(padX, y - 26, 5, 38);
+      ctx.fillRect(padX, y - 42, 5, 112);
     } else if (isPast) {
       ctx.fillStyle = "rgba(148, 163, 184, 0.04)";
       ctx.fillRect(gutterXInner, y - 24, boxW - gutterW, 34);
@@ -273,8 +298,8 @@ function drawEditorFrame(ctx, { cues, currentMs, syncMs, totalMs, track }) {
     );
 
     ctx.font = isCurrent
-      ? "bold 29px Consolas, 'Courier New', monospace"
-      : "25px Consolas, 'Courier New', monospace";
+      ? "bold 50px Consolas, 'Courier New', monospace"
+      : "30px Consolas, 'Courier New', monospace";
 
     if (isCurrent) {
       const span = Math.max(1, cue.endMs - cue.startMs);
@@ -290,27 +315,35 @@ function drawEditorFrame(ctx, { cues, currentMs, syncMs, totalMs, track }) {
 
       const prefix = `    emit("${formatClock(cue.startMs)}", "`;
       const suffix = `");`;
-      let safeTyped = escapeJsString(typedText);
+      const safeTyped = escapeJsString(typedText);
 
+      ctx.font = "26px Consolas, 'Courier New', monospace";
       ctx.fillStyle = "#c084fc";
-      ctx.fillText(prefix, codeX, y);
+      ctx.fillText(prefix, codeX, y - 4);
       const prefixW = ctx.measureText(prefix).width;
 
-      const availableTextWidth = Math.max(80, maxCodeW - ctx.measureText(prefix).width - ctx.measureText(suffix).width - 12);
-      safeTyped = fitText(ctx, safeTyped, availableTextWidth);
+      ctx.font = "bold 50px Consolas, 'Courier New', monospace";
+      const firstLineWidth = Math.max(220, maxCodeW - prefixW - ctx.measureText(suffix).width - 16);
+      const wrapped = wrapWords(ctx, safeTyped, firstLineWidth, 2);
+      const firstLine = wrapped[0] || "";
+      const remainingLine = wrapped[1] || "";
 
       ctx.fillStyle = "#fbbf24";
-      ctx.fillText(safeTyped, codeX + prefixW, y);
-      const typedW = ctx.measureText(safeTyped).width;
+      ctx.fillText(firstLine, codeX + prefixW, y - 4);
+      if (remainingLine) ctx.fillText(remainingLine, codeX + 28, y + 52);
 
-      // Blinking cursor on active line
+      const lastLine = remainingLine || firstLine;
+      const lastLineX = remainingLine ? codeX + 28 : codeX + prefixW;
+      const lastLineW = ctx.measureText(lastLine).width;
+      ctx.font = "26px Consolas, 'Courier New', monospace";
+      ctx.fillStyle = "#c084fc";
+      ctx.fillText(suffix, lastLineX + lastLineW + 8, remainingLine ? y + 52 : y - 4);
+
+      // Blinking cursor at the end of the active lyric.
       if (Math.floor(currentMs / 350) % 2 === 0) {
         ctx.fillStyle = "#f97316";
-        ctx.fillRect(codeX + prefixW + typedW + 2, y - 18, 3, 24);
+        ctx.fillRect(lastLineX + lastLineW + 2, remainingLine ? y + 12 : y - 22, 4, 38);
       }
-
-      ctx.fillStyle = "#c084fc";
-      ctx.fillText(suffix, codeX + prefixW + typedW + 7, y);
     } else {
       const previewLine = isPast
         ? `    // [${formatClock(cue.startMs)}] ${cue.text}`
