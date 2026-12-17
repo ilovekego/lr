@@ -46,12 +46,13 @@ function setBusy(button, busy, label) {
 }
 function addLog(text, active = false) {
   const log = $('#progress-log');
-  log.querySelectorAll('.log-line.active').forEach((line) => line.classList.remove('active'));
-  const line = document.createElement('div');
+  let line = log.querySelector('.log-line');
+  if (!line) {
+    line = document.createElement('div');
+    log.appendChild(line);
+  }
   line.className = `log-line${active ? ' active' : ''}`;
   line.innerHTML = `<span></span> ${text}`;
-  log.appendChild(line);
-  log.scrollTop = log.scrollHeight;
 }
 function updateProgress(status) {
   const stages = { queued: ['Queued in render lane', 12], fetching: ['Finding synchronized assets', 27], downloading: ['Preparing matched audio', 49], rendering: ['Drawing frames and encoding MP4', 76], done: ['Export complete', 100], failed: ['Render stopped', 100] };
@@ -142,14 +143,19 @@ async function pollJob(jobId) {
   if (job.status === 'failed') throw new Error(job.error || 'The render failed. Please try again.');
   pollTimer = setTimeout(() => pollJob(jobId).catch((error) => { updateProgress('failed'); addLog(error.message, true); setFeedback(renderFeedback, error.message, 'error'); setBusy(renderButton, false); }), 1800);
 }
-function showResult(job) {
+async function showResult(job) {
   const videoUrl = `/api/jobs/${encodeURIComponent(job.jobId)}/video`;
-  const cacheBustUrl = `${videoUrl}?t=${Date.now()}`;
   $('#download-button').href = videoUrl;
   $('#video-name').textContent = `${selectedTrack?.title || queryInput.value} · MP4 export`;
   $('#video-details').textContent = `${formatDuration(job.meta?.durationSec)} · ${job.meta?.fps || $('#fps').value} fps · Ready to download`;
   $('#video-loading').classList.remove('hidden');
-  video.src = cacheBustUrl;
+  const response = await fetch(`${videoUrl}?t=${Date.now()}`);
+  if (!response.ok) throw new Error(`Video download failed (${response.status})`);
+  const videoBlob = await response.blob();
+  const browserVideoUrl = URL.createObjectURL(videoBlob);
+  video.src = browserVideoUrl;
+  $('#download-button').href = browserVideoUrl;
+  $('#download-button').download = `${(selectedTrack?.title || queryInput.value || 'lyric-motion-export').replace(/[^a-z0-9]+/gi, '-').toLowerCase()}.mp4`;
   video.load();
   video.addEventListener('loadeddata', () => $('#video-loading').classList.add('hidden'), { once: true });
   video.addEventListener('error', () => { $('#video-loading').classList.add('hidden'); setFeedback(renderFeedback, 'The player could not load this MP4. Try the download button.', 'error'); }, { once: true });

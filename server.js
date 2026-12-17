@@ -222,7 +222,24 @@ app.get("/api/jobs/:jobId/video", (req, res) => {
       ...(job.error ? { detail: job.error } : {}),
     });
   }
-  return res.sendFile(job.outputPath);
+
+  const outputPath = job.outputPath;
+  let cleaned = false;
+  const cleanupOutput = () => {
+    if (cleaned) return;
+    cleaned = true;
+    fs.unlink(outputPath, (err) => {
+      if (err && err.code !== "ENOENT") {
+        console.error(`[job ${job.jobId}] output cleanup failed:`, err.message);
+      } else {
+        console.log(`[job ${job.jobId}] output cleaned up after delivery`);
+      }
+    });
+  };
+
+  res.once("finish", cleanupOutput);
+  res.once("close", cleanupOutput);
+  return res.sendFile(outputPath);
 });
 
 app.listen(PORT, () => {
