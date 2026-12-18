@@ -89,8 +89,19 @@ function renderTrackPreview(data, musicData) {
 async function getJson(url, options) {
   const response = await fetch(url, options);
   const payload = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(payload.error || payload.detail || `Request failed (${response.status})`);
+  if (!response.ok) {
+    const error = new Error(payload.error || payload.detail || `Request failed (${response.status})`);
+    error.status = response.status;
+    throw error;
+  }
   return payload;
+}
+async function searchTrack(query) {
+  const lyrics = await getJson(`/api/lyrics?q=${encodeURIComponent(query)}`);
+  const durationHint = getDurationHint(lyrics);
+  const music = await getJson(`/api/music/search?q=${encodeURIComponent(query)}${durationHint ? `&durationSec=${durationHint}` : ''}`);
+  if (!music.found || !music.track) throw new Error(music.syncWarning || 'No matching audio track was found.');
+  return { lyrics, music };
 }
 form.addEventListener('submit', async (event) => {
   event.preventDefault();
@@ -101,10 +112,18 @@ form.addEventListener('submit', async (event) => {
   setBusy(form.querySelector('button[type="submit"]'), true, 'Searching…');
   $('#connection-status').innerHTML = '<i></i> Searching';
   try {
-    const lyrics = await getJson(`/api/lyrics?q=${encodeURIComponent(q)}`);
-    const durationHint = getDurationHint(lyrics);
-    const music = await getJson(`/api/music/search?q=${encodeURIComponent(q)}${durationHint ? `&durationSec=${durationHint}` : ''}`);
-    if (!music.found || !music.track) throw new Error(music.syncWarning || 'No matching audio track was found.');
+    let result;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        result = await searchTrack(q);
+        break;
+      } catch (error) {
+        if (![502, 503, 504].includes(error.status) || attempt === 1) throw error;
+        setFeedback(searchFeedback, 'Search provider is waking up — retrying…', 'loading');
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+      }
+    }
+    const { lyrics, music } = result;
     renderTrackPreview(lyrics, music);
     setFeedback(searchFeedback, 'Track found. Choose a full video or frame a custom section.', 'success');
     $('#connection-status').innerHTML = '<i></i> Match ready';
