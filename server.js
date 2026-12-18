@@ -9,6 +9,7 @@ import {
   downloadAudioToFile,
 } from "./musicService.js";
 import { renderCodeEditorLyricVideo } from "./videoRenderer.js";
+import { getTheme, THEME_CATALOG, renderThemeLyricVideo } from "./themeRenderer.js";
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -58,12 +59,17 @@ app.get("/api/music/search", async (req, res) => {
   }
 });
 
+app.get("/api/themes", (_req, res) => {
+  return res.json({ themes: THEME_CATALOG });
+});
+
 app.post("/api/render", (req, res) => {
   const q = String(req.body?.q || req.query?.q || "").trim();
   const fps = Math.min(30, Math.max(10, Number(req.body?.fps) || 15));
   const quality = String(req.body?.quality || "128");
   const durationSec = req.body?.durationSec ? Number(req.body.durationSec) : null;
   const offsetMs = Number(req.body?.offsetMs) || 0;
+  const theme = String(req.body?.theme || "code-editor");
   const startSecRaw = req.body?.startSec ?? req.body?.start ?? req.body?.trimStartSec;
   const endSecRaw = req.body?.endSec ?? req.body?.end ?? req.body?.trimEndSec;
   const startSec = startSecRaw === undefined || startSecRaw === null || startSecRaw === ""
@@ -82,6 +88,9 @@ app.post("/api/render", (req, res) => {
   if (endSec !== null && (!Number.isFinite(endSec) || endSec <= startSec)) {
     return res.status(400).json({ error: "endSec must be greater than startSec" });
   }
+  if (!THEME_CATALOG.some((item) => item.id === theme)) {
+    return res.status(400).json({ error: `Unknown theme '${theme}'`, themes: THEME_CATALOG.map((item) => item.id) });
+  }
 
   const jobId = crypto.randomUUID();
   const job = {
@@ -90,6 +99,7 @@ app.post("/api/render", (req, res) => {
     offsetMs,
     startSec,
     endSec,
+    theme,
     status: "queued",
     createdAt: new Date().toISOString(),
     syncWarning: null,
@@ -107,6 +117,7 @@ app.post("/api/render", (req, res) => {
     offsetMs,
     startSec,
     endSec,
+    theme,
     statusUrl: `/api/jobs/${jobId}`,
     videoUrl: `/api/jobs/${jobId}/video`,
   });
@@ -170,7 +181,7 @@ app.post("/api/render", (req, res) => {
       const renderDurationSec = endSec !== null
         ? endSec - startSec
         : durationSec || (sourceDurationSec ? Math.max(0, sourceDurationSec - startSec) : null);
-      const result = await renderCodeEditorLyricVideo({
+      const renderOptions = {
         cues: lyricsData.cues,
         track: lyricsData.track,
         audioPath: tmpAudio,
@@ -180,12 +191,16 @@ app.post("/api/render", (req, res) => {
         offsetMs,
         startSec,
         endSec,
-      });
+      };
+      const result = theme === "code-editor"
+        ? await renderCodeEditorLyricVideo(renderOptions)
+        : await renderThemeLyricVideo({ ...renderOptions, theme });
 
       job.status = "done";
       job.outputPath = result.outputPath;
       job.meta = {
         ...result,
+        theme,
         audioQuality: resolved.quality,
         cdn: resolved.cdn,
       };

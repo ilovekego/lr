@@ -10,6 +10,7 @@ const baseUrl = (process.env.BASE_URL || 'http://127.0.0.1:3000').replace(/\/$/,
 const query = process.env.QUERY || 'We Live We Love We Lie';
 const startSec = Number(process.env.START_SEC || 10);
 const endSec = Number(process.env.END_SEC || 15);
+const theme = process.env.THEME || 'code-editor';
 const output = path.resolve(process.env.OUTPUT || `/tmp/${query.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-integration.mp4`);
 
 async function request(endpoint, options = {}) {
@@ -27,6 +28,9 @@ function check(condition, message) {
 }
 
 console.log(`Testing ${baseUrl} with “${query}”`);
+const themePayload = await request('/api/themes');
+check(Array.isArray(themePayload.themes) && themePayload.themes.length === 21, 'theme catalog returns all 21 themes');
+check(themePayload.themes.some((item) => item.id === theme), `selected theme is available: ${theme}`);
 const html = await (await fetch(`${baseUrl}/`)).text();
 check(html.includes('Lyric Motion Studio'), 'root page loads the frontend');
 check(html.includes('/app.js') && html.includes('/styles.css'), 'frontend assets are linked');
@@ -41,10 +45,11 @@ check(music.found === true && music.track?.watchUrl, 'music search finds a downl
 const render = await request('/api/render', {
   method: 'POST',
   headers: { 'content-type': 'application/json' },
-  body: JSON.stringify({ q: query, fps: 10, quality: '128', startSec, endSec }),
+  body: JSON.stringify({ q: query, fps: 10, quality: '128', theme, startSec, endSec }),
 });
 check(render.jobId && render.status === 'queued', 'render request returns a queued job');
 check(render.startSec === startSec && render.endSec === endSec, 'render response preserves custom trim bounds');
+check(render.theme === theme, 'render response preserves selected theme');
 
 let job;
 for (let attempt = 1; attempt <= 90; attempt += 1) {
@@ -55,6 +60,7 @@ for (let attempt = 1; attempt <= 90; attempt += 1) {
 }
 check(job?.status === 'done', `background render completes${job?.error ? ` (${job.error})` : ''}`);
 check(job.meta?.startSec === startSec && job.meta?.endSec === endSec, 'completed job metadata records the trim bounds');
+check(job.meta?.theme === theme, 'completed job metadata records the selected theme');
 
 const videoResponse = await fetch(`${baseUrl}/api/jobs/${encodeURIComponent(render.jobId)}/video`);
 check(videoResponse.ok, 'video endpoint returns HTTP 200 after completion');

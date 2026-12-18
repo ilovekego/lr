@@ -12,6 +12,8 @@ const modeButtons = [...document.querySelectorAll('.mode-button')];
 const customFields = $('#custom-fields');
 const renderButton = $('#render-button');
 const video = $('#result-video');
+const themeSelect = $('#theme-select');
+const themeDescription = $('#theme-description');
 let selectedTrack = null;
 let selectedMode = 'full';
 let activeJob = null;
@@ -103,6 +105,23 @@ async function searchTrack(query) {
   if (!music.found || !music.track) throw new Error(music.syncWarning || 'No matching audio track was found.');
   return { lyrics, music };
 }
+async function loadThemes() {
+  const payload = await getJson('/api/themes');
+  themeSelect.innerHTML = '';
+  payload.themes.forEach((theme) => {
+    const option = document.createElement('option');
+    option.value = theme.id;
+    option.textContent = `${theme.name} · ${theme.category}`;
+    themeSelect.appendChild(option);
+  });
+  themeSelect.value = 'code-editor';
+  updateThemeDescription();
+}
+function updateThemeDescription() {
+  const option = themeSelect.options[themeSelect.selectedIndex];
+  const selected = option?.textContent || 'Code Editor · Original';
+  themeDescription.textContent = `${selected} · animated synchronized Canvas theme`;
+}
 form.addEventListener('submit', async (event) => {
   event.preventDefault();
   const q = queryInput.value.trim();
@@ -139,9 +158,10 @@ modeButtons.forEach((button) => button.addEventListener('click', () => {
   modeButtons.forEach((item) => item.classList.toggle('active', item === button));
   customFields.classList.toggle('hidden', selectedMode !== 'custom');
 }));
+themeSelect.addEventListener('change', updateThemeDescription);
 renderButton.addEventListener('click', async () => {
   if (!selectedTrack) return setFeedback(renderFeedback, 'Search for a track first.', 'error');
-  const body = { q: queryInput.value.trim(), fps: Number($('#fps').value), quality: $('#quality').value, offsetMs: Number($('#offset').value) || 0 };
+  const body = { q: queryInput.value.trim(), fps: Number($('#fps').value), quality: $('#quality').value, offsetMs: Number($('#offset').value) || 0, theme: themeSelect.value || 'code-editor' };
   if (selectedMode === 'custom') {
     const startSec = parseTime($('#start-time').value);
     const endSec = parseTime($('#end-time').value);
@@ -200,3 +220,4 @@ async function showResult(job) {
 }
 video.addEventListener('waiting', () => $('#video-loading').classList.remove('hidden'));
 video.addEventListener('playing', () => $('#video-loading').classList.add('hidden'));
+loadThemes().catch(() => { themeDescription.textContent = 'Code Editor · default theme'; });

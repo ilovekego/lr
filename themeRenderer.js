@@ -1,0 +1,159 @@
+import fs from "node:fs";
+import path from "node:path";
+import { spawn } from "node:child_process";
+import { createCanvas } from "@napi-rs/canvas";
+
+const WIDTH = 1280;
+const HEIGHT = 720;
+
+export const THEME_CATALOG = [
+  { id: "code-editor", name: "Code Editor", description: "Developer console lyric stream", accentColor: "#fbbf24", category: "Original" },
+  { id: "cyberpunk-neon", name: "Cyberpunk Neon", description: "Glowing magenta and cyan scanlines", accentColor: "#ff3fd4", category: "Neon" },
+  { id: "retro-terminal", name: "Retro Terminal", description: "Phosphor green CRT typewriter", accentColor: "#7dff75", category: "Terminal" },
+  { id: "minimal-studio", name: "Minimal Studio", description: "Editorial matte typography", accentColor: "#20242a", category: "Editorial" },
+  { id: "cinematic-gold", name: "Cinematic Gold", description: "Warm widescreen movie subtitles", accentColor: "#e8b86a", category: "Cinematic" },
+  { id: "sunset-vaporwave", name: "Sunset Vaporwave", description: "Retro gradient horizon and grid", accentColor: "#ff8bd8", category: "Retro" },
+  { id: "spotify-canvas", name: "Spotify Canvas", description: "Rounded cards and color wash", accentColor: "#7dff9b", category: "Cards" },
+  { id: "karaoke-bounce", name: "Karaoke Bounce", description: "Energetic progress-fill lyrics", accentColor: "#ffe45e", category: "Kinetic" },
+  { id: "lo-fi-rain", name: "Lo-fi Rain", description: "Cozy glass card in midnight rain", accentColor: "#9bb9ff", category: "Atmospheric" },
+  { id: "matrix-rain", name: "Matrix Rain", description: "Falling green character columns", accentColor: "#65ff9a", category: "Tech" },
+  { id: "polaroid-film", name: "Polaroid Film", description: "Sepia film frame with grain", accentColor: "#e0bb80", category: "Film" },
+  { id: "blueprint-tech", name: "Blueprint Tech", description: "Architectural grid and ruler", accentColor: "#d5f4ff", category: "Tech" },
+  { id: "aurora-glass", name: "Aurora Glass", description: "Emerald violet glass gradients", accentColor: "#b9ffd5", category: "Atmospheric" },
+  { id: "comic-pop", name: "Comic Pop", description: "Halftone impact cards", accentColor: "#ffef4a", category: "Pop" },
+  { id: "vinyl-spin", name: "Vinyl Spin", description: "Rotating record and lyric column", accentColor: "#f4d18b", category: "Music" },
+  { id: "typewriter-paper", name: "Typewriter Paper", description: "Warm paper and ink reveal", accentColor: "#23201b", category: "Editorial" },
+  { id: "hud-telemetry", name: "HUD Telemetry", description: "Sci-fi brackets and radar sweep", accentColor: "#6ff5ff", category: "Tech" },
+  { id: "prism-gradient", name: "Prism Gradient", description: "Iridescent kinetic typography", accentColor: "#ffffff", category: "Gradient" },
+  { id: "newspaper-print", name: "Newspaper Print", description: "Broadsheet columns and ink", accentColor: "#141414", category: "Editorial" },
+  { id: "fire-ember", name: "Fire Ember", description: "Rising embers and crimson glow", accentColor: "#ff9b43", category: "Atmospheric" },
+  { id: "ocean-wave", name: "Ocean Wave", description: "Layered teal sine waves", accentColor: "#9bffff", category: "Atmospheric" },
+];
+
+const THEMES = new Map(THEME_CATALOG.map((theme) => [theme.id, theme]));
+
+function clock(ms) {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
+}
+function titleOf(track) { return track?.title || track?.trackName || track?.name || "Track"; }
+function artistOf(track) { return track?.artist || track?.artistName || "ARTIST"; }
+function activeCue(cues, time) {
+  for (let i = 0; i < cues.length; i += 1) {
+    if (time >= cues[i].startMs && time < cues[i].endMs) {
+      let end = i + 1;
+      while (end < cues.length && cues[end].startMs === cues[i].startMs) end += 1;
+      return { index: i, cue: { ...cues[i], text: cues.slice(i, end).map((x) => x.text).join(" "), endMs: Math.max(...cues.slice(i, end).map((x) => x.endMs)) } };
+    }
+  }
+  let index = -1;
+  cues.forEach((cue, i) => { if (time >= cue.startMs) index = i; });
+  return { index, cue: null };
+}
+function wrap(ctx, text, maxWidth) {
+  const words = String(text || "").split(/\s+/).filter(Boolean);
+  const lines = [];
+  let line = "";
+  for (const word of words) {
+    const next = line ? `${line} ${word}` : word;
+    if (line && ctx.measureText(next).width > maxWidth) { lines.push(line); line = word; } else line = next;
+  }
+  if (line) lines.push(line);
+  return lines.length ? lines : [""];
+}
+function rounded(ctx, x, y, w, h, r) { ctx.beginPath(); ctx.roundRect(x, y, w, h, r); ctx.fill(); }
+function gradient(ctx, colors, angle = 0) {
+  const x = Math.cos(angle) * WIDTH; const y = Math.sin(angle) * HEIGHT;
+  const g = ctx.createLinearGradient(WIDTH / 2 - x / 2, HEIGHT / 2 - y / 2, WIDTH / 2 + x / 2, HEIGHT / 2 + y / 2);
+  colors.forEach((color, index) => g.addColorStop(index / Math.max(1, colors.length - 1), color));
+  return g;
+}
+function dots(ctx, color, gap = 24, alpha = 0.18) {
+  ctx.fillStyle = color;
+  for (let y = 0; y < HEIGHT; y += gap) for (let x = 0; x < WIDTH; x += gap) { ctx.globalAlpha = alpha; ctx.fillRect(x, y, 2, 2); }
+  ctx.globalAlpha = 1;
+}
+function waves(ctx, color, base, amplitude, speed, time) {
+  ctx.beginPath();
+  ctx.moveTo(0, HEIGHT);
+  for (let x = 0; x <= WIDTH; x += 12) ctx.lineTo(x, base + Math.sin(x / 100 + time * speed) * amplitude);
+  ctx.lineTo(WIDTH, HEIGHT); ctx.closePath(); ctx.fillStyle = color; ctx.fill();
+}
+function drawBackground(ctx, id, t, accent) {
+  const p = t / 1000;
+  if (id === "minimal-studio") { ctx.fillStyle = "#f1eee8"; ctx.fillRect(0, 0, WIDTH, HEIGHT); return; }
+  if (id === "typewriter-paper") { ctx.fillStyle = "#e9ddc4"; ctx.fillRect(0, 0, WIDTH, HEIGHT); dots(ctx, "#5a4934", 18, 0.07); return; }
+  if (id === "newspaper-print") { ctx.fillStyle = "#e4dfd3"; ctx.fillRect(0, 0, WIDTH, HEIGHT); dots(ctx, "#171717", 7, 0.07); return; }
+  if (id === "cinematic-gold") { ctx.fillStyle = "#050505"; ctx.fillRect(0, 0, WIDTH, HEIGHT); ctx.fillStyle = "#19110a"; ctx.fillRect(0, 80, WIDTH, 560); return; }
+  if (id === "sunset-vaporwave") { ctx.fillStyle = gradient(ctx, ["#1b1447", "#8c327c", "#ff9a63"], Math.PI / 2); ctx.fillRect(0, 0, WIDTH, HEIGHT); for (let y = 430; y < HEIGHT; y += 24) { ctx.strokeStyle = "rgba(255,143,222,.35)"; ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(WIDTH, y); ctx.stroke(); } for (let x = -WIDTH; x < WIDTH * 2; x += 90) { ctx.strokeStyle = "rgba(105,231,255,.26)"; ctx.beginPath(); ctx.moveTo(WIDTH / 2, 410); ctx.lineTo(x, HEIGHT); ctx.stroke(); } return; }
+  if (id === "ocean-wave") { ctx.fillStyle = gradient(ctx, ["#031a2a", "#07526a"], Math.PI / 2); ctx.fillRect(0, 0, WIDTH, HEIGHT); waves(ctx, "rgba(75,212,212,.20)", 520, 28, 1.2, p); waves(ctx, "rgba(20,125,152,.35)", 580, 34, .8, p + 1); return; }
+  const colors = {
+    "cyberpunk-neon": ["#09021b", "#1d0738", "#061a2b"], "retro-terminal": ["#020a05", "#051b0d"], "spotify-canvas": ["#08140f", "#183e2c"], "lo-fi-rain": ["#091124", "#1a2445"], "matrix-rain": ["#010503", "#032016"], "polaroid-film": ["#33271d", "#8c6441"], "blueprint-tech": ["#0b3b69", "#126b93"], "aurora-glass": ["#051e2a", "#2d124e", "#074d4a"], "comic-pop": ["#e94f37", "#f9b233"], "vinyl-spin": ["#070709", "#202027"], "hud-telemetry": ["#04151b", "#082d35"], "prism-gradient": ["#24135f", "#0e7884", "#8a255f"], "fire-ember": ["#120605", "#4b1507"],
+  }[id] || ["#08111f", "#102944"];
+  ctx.fillStyle = gradient(ctx, colors, 0.7 + Math.sin(p * .2) * .15); ctx.fillRect(0, 0, WIDTH, HEIGHT);
+  if (["cyberpunk-neon", "retro-terminal", "matrix-rain", "hud-telemetry"].includes(id)) { ctx.strokeStyle = `${accent}28`; for (let y = 0; y < HEIGHT; y += 8) { ctx.beginPath(); ctx.moveTo(0, y + (p * 12) % 8); ctx.lineTo(WIDTH, y + (p * 12) % 8); ctx.stroke(); } }
+  if (id === "blueprint-tech") { ctx.strokeStyle = "rgba(186,239,255,.18)"; for (let x = 0; x < WIDTH; x += 48) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, HEIGHT); ctx.stroke(); } for (let y = 0; y < HEIGHT; y += 48) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(WIDTH, y); ctx.stroke(); } }
+  if (id === "comic-pop") dots(ctx, "#23131d", 18, .20);
+  if (id === "aurora-glass" || id === "prism-gradient") { ctx.globalAlpha = .25; for (let i = 0; i < 5; i += 1) { ctx.fillStyle = i % 2 ? "#74ffd3" : "#e86dff"; ctx.beginPath(); ctx.ellipse(180 + i * 260 + Math.sin(p + i) * 80, 180 + Math.cos(p * .7 + i) * 100, 180, 90, i, 0, Math.PI * 2); ctx.fill(); } ctx.globalAlpha = 1; }
+  if (id === "fire-ember") { for (let i = 0; i < 45; i += 1) { const x = (i * 83) % WIDTH; const y = HEIGHT - ((p * (18 + i % 7) * 20 + i * 47) % 540); ctx.fillStyle = `rgba(255,${100 + i % 80},50,.${30 + i % 50})`; ctx.beginPath(); ctx.arc(x, y, 2 + i % 4, 0, Math.PI * 2); ctx.fill(); } }
+  if (id === "matrix-rain") { ctx.font = "18px monospace"; ctx.fillStyle = "#55ff9a"; for (let x = 20; x < WIDTH; x += 34) { const y = (p * (30 + (x % 70)) * 10 + x * 4) % HEIGHT; ctx.globalAlpha = .25; ctx.fillText(String.fromCharCode(0x30a0 + (x % 80)), x, y); } ctx.globalAlpha = 1; }
+}
+function drawThemeFrame(ctx, { theme, cues, currentMs, syncMs, totalMs, track }) {
+  const id = theme.id; const accent = theme.accentColor; const { cue, index } = activeCue(cues, syncMs); const title = titleOf(track); const artist = artistOf(track); const p = currentMs / 1000;
+  drawBackground(ctx, id, currentMs, accent);
+  if (id === "vinyl-spin") { ctx.save(); ctx.translate(220, 360); ctx.rotate(p * .7); ctx.fillStyle = "#111116"; ctx.beginPath(); ctx.arc(0, 0, 170, 0, Math.PI * 2); ctx.fill(); for (let r = 30; r < 170; r += 28) { ctx.strokeStyle = "#292932"; ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.stroke(); } ctx.fillStyle = accent; ctx.beginPath(); ctx.arc(0, 0, 16, 0, Math.PI * 2); ctx.fill(); ctx.restore(); }
+  if (id === "lo-fi-rain") { ctx.strokeStyle = "rgba(171,198,255,.18)"; for (let x = -HEIGHT; x < WIDTH; x += 26) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x - 140, HEIGHT); ctx.stroke(); } }
+  if (id === "polaroid-film") { ctx.fillStyle = "#f0dfbd"; ctx.fillRect(120, 70, 1040, 580); ctx.fillStyle = "#34271e"; ctx.fillRect(170, 120, 940, 430); ctx.strokeStyle = "#dab889"; ctx.strokeRect(170, 120, 940, 430); }
+  const panel = ["spotify-canvas", "lo-fi-rain", "aurora-glass", "comic-pop", "vinyl-spin"].includes(id);
+  const x = panel ? 330 : id === "minimal-studio" || id === "typewriter-paper" || id === "newspaper-print" ? 110 : 150;
+  const y = panel ? 160 : id === "cinematic-gold" ? 220 : 180;
+  const w = panel ? 820 : 1020;
+  if (panel) { ctx.fillStyle = id === "comic-pop" ? "#fff4c4" : "rgba(4,10,18,.68)"; rounded(ctx, x, y, w, 390, id === "comic-pop" ? 4 : 28); ctx.strokeStyle = `${accent}99`; ctx.lineWidth = id === "comic-pop" ? 8 : 2; ctx.stroke(); }
+  if (id === "hud-telemetry") { ctx.strokeStyle = accent; ctx.lineWidth = 2; ctx.strokeRect(84, 84, WIDTH - 168, HEIGHT - 168); ctx.beginPath(); ctx.arc(1080, 150, 70, p, p + Math.PI * 1.6); ctx.stroke(); ctx.fillStyle = accent; ctx.font = "18px monospace"; ctx.fillText(`SYNC ${Math.round(syncMs)}ms  /  ${clock(totalMs)}`, 92, 112); }
+  if (id === "blueprint-tech") { ctx.fillStyle = accent; ctx.font = "18px monospace"; ctx.fillText("LYRIC DRAFT / SCALE 01:01", 86, 92); ctx.fillText(`FRAME ${clock(currentMs)}  CUE ${Math.max(0, index + 1)}`, 980, 92); }
+  if (id === "newspaper-print") { ctx.strokeStyle = "#171717"; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(640, 100); ctx.lineTo(640, 620); ctx.stroke(); }
+  if (id === "minimal-studio" || id === "typewriter-paper" || id === "newspaper-print") { ctx.fillStyle = "#8c7960"; ctx.font = "18px sans-serif"; ctx.fillText(`${artist.toUpperCase()}  /  ${title}`, x, 110); ctx.fillRect(x, 130, 160, 4); }
+  if (id === "cinematic-gold") { ctx.fillStyle = accent; ctx.font = "20px serif"; ctx.fillText(`${artist.toUpperCase()}  —  ${title}`, 110, 120); ctx.fillStyle = "#3a2814"; ctx.fillRect(100, 590, 1080, 2); }
+  if (id === "retro-terminal" || id === "typewriter-paper") { ctx.fillStyle = accent; ctx.font = "18px monospace"; ctx.fillText(id === "retro-terminal" ? `> PLAYING ${title}` : `TRACK: ${title}`, x, 105); }
+  const lyricText = cue?.text || "";
+  const progress = cue ? Math.max(0, Math.min(1, (syncMs - cue.startMs) / Math.max(1, cue.endMs - cue.startMs))) : 0;
+  ctx.font = id === "comic-pop" ? "bold 58px sans-serif" : id === "cinematic-gold" ? "52px Georgia, serif" : id === "typewriter-paper" || id === "retro-terminal" ? "bold 44px monospace" : "bold 56px sans-serif";
+  const lines = wrap(ctx, lyricText, w - 100);
+  const lineH = id === "comic-pop" ? 70 : 66;
+  const startY = y + 170 - ((lines.length - 1) * lineH) / 2;
+  ctx.textAlign = "center";
+  lines.forEach((line, lineIndex) => {
+    const yy = startY + lineIndex * lineH + Math.sin(p * 2 + lineIndex) * (id === "karaoke-bounce" ? 4 : 0);
+    if (id === "karaoke-bounce") { ctx.fillStyle = "rgba(255,255,255,.28)"; ctx.fillText(line, WIDTH / 2, yy); ctx.save(); ctx.beginPath(); ctx.rect(0, yy - 58, WIDTH * progress, 70); ctx.clip(); ctx.fillStyle = accent; ctx.fillText(line, WIDTH / 2, yy); ctx.restore(); }
+    else { ctx.fillStyle = id === "minimal-studio" || id === "typewriter-paper" || id === "newspaper-print" ? "#20242a" : accent; ctx.globalAlpha = cue ? .95 : .35; ctx.fillText(line, WIDTH / 2, yy); ctx.globalAlpha = 1; }
+  });
+  ctx.textAlign = "left";
+  if (id === "matrix-rain" || id === "cyberpunk-neon" || id === "hud-telemetry") { ctx.fillStyle = accent; ctx.fillRect(150, 570, 980 * (currentMs / Math.max(1, totalMs)), 4); }
+  if (id === "retro-terminal" || id === "typewriter-paper") { ctx.fillStyle = accent; ctx.fillRect(x, startY + lines.length * lineH + 16, 22, 34); }
+  if (id === "vinyl-spin") { ctx.fillStyle = "#aaa"; ctx.font = "16px monospace"; ctx.fillText(`${artist}  ·  ${title}  ·  ${clock(currentMs)}`, 420, 610); }
+  if (id === "ocean-wave") { ctx.fillStyle = accent; ctx.font = "18px sans-serif"; ctx.fillText(`${artist} — ${title}`, 76, 92); }
+  if (id === "prism-gradient") { ctx.strokeStyle = "rgba(255,255,255,.45)"; ctx.strokeRect(90, 90, 1100, 540); }
+  if (id === "polaroid-film") { ctx.fillStyle = "#3b2b22"; ctx.font = "italic 22px cursive"; ctx.fillText(`${title}  ·  ${clock(currentMs)}`, 180, 610); }
+}
+
+export function getTheme(themeId = "code-editor") { return THEMES.get(themeId) || THEMES.get("code-editor"); }
+
+export async function renderThemeLyricVideo({ theme = "code-editor", cues, track, audioPath, outputPath, durationSec, fps = 15, offsetMs = 0, startSec = 0, endSec = null }) {
+  if (theme === "code-editor") {
+    const { renderCodeEditorLyricVideo } = await import("./videoRenderer.js");
+    return renderCodeEditorLyricVideo({ cues, track, audioPath, outputPath, durationSec, fps, offsetMs, startSec, endSec });
+  }
+  fs.mkdirSync(path.dirname(path.resolve(outputPath)), { recursive: true });
+  const selected = getTheme(theme);
+  const safeStart = Math.max(0, Number(startSec) || 0);
+  const requestedEnd = endSec === null || endSec === undefined ? null : Number(endSec);
+  const totalSec = Math.max(1, requestedEnd !== null ? requestedEnd - safeStart : Number(durationSec) || Number(track?.durationSec) || 60);
+  const canvas = createCanvas(WIDTH, HEIGHT); const ctx = canvas.getContext("2d");
+  const args = ["-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", `${WIDTH}x${HEIGHT}`, "-r", String(fps), "-i", "pipe:0", "-ss", String(safeStart), "-i", audioPath, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-c:a", "aac", "-b:a", "128k", "-t", String(totalSec), "-shortest", outputPath];
+  const ffmpeg = spawn("ffmpeg", args, { stdio: ["pipe", "ignore", "pipe"] }); let stderr = ""; ffmpeg.stderr.on("data", (chunk) => { stderr += chunk.toString(); });
+  const done = new Promise((resolve, reject) => { ffmpeg.on("error", reject); ffmpeg.on("close", (code) => code === 0 ? resolve() : reject(new Error(`FFmpeg exited with code ${code}: ${stderr.slice(-400)}`))); });
+  const totalFrames = Math.ceil(totalSec * fps);
+  for (let frame = 0; frame < totalFrames; frame += 1) { const currentMs = frame / fps * 1000; const syncMs = Math.max(0, safeStart * 1000 + currentMs - offsetMs); drawThemeFrame(ctx, { theme: selected, cues: Array.isArray(cues) ? cues : [], currentMs, syncMs, totalMs: totalSec * 1000, track }); const buffer = canvas.data(); if (!ffmpeg.stdin.write(buffer)) await new Promise((resolve) => ffmpeg.stdin.once("drain", resolve)); }
+  ffmpeg.stdin.end(); await done;
+  return { outputPath, durationSec: totalSec, fps, offsetMs, startSec: safeStart, endSec: requestedEnd, frames: totalFrames, theme: selected.id };
+}
