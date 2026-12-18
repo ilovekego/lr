@@ -160,9 +160,21 @@ renderButton.addEventListener('click', async () => {
     updateProgress('failed'); addLog(error.message, true); setFeedback(renderFeedback, error.message, 'error');
   } finally { setBusy(renderButton, false); }
 });
-async function pollJob(jobId) {
+async function pollJob(jobId, transientFailures = 0) {
   if (pollTimer) clearTimeout(pollTimer);
-  const job = await getJson(`/api/jobs/${encodeURIComponent(jobId)}`);
+  let job;
+  try {
+    job = await getJson(`/api/jobs/${encodeURIComponent(jobId)}`);
+  } catch (error) {
+    if ([502, 503, 504].includes(error.status) && transientFailures < 8) {
+      $('#progress-stage').textContent = 'Connection hiccup — checking render again';
+      $('#progress-time').textContent = `Retry ${transientFailures + 1}/8 · your render is still running`;
+      addLog('Temporary connection issue — keeping the render alive', true);
+      pollTimer = setTimeout(() => pollJob(jobId, transientFailures + 1), 2200);
+      return;
+    }
+    throw error;
+  }
   updateProgress(job.status);
   if (job.status === 'done') return showResult(job);
   if (job.status === 'failed') throw new Error(job.error || 'The render failed. Please try again.');
