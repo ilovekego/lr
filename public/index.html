@@ -49,6 +49,11 @@
         </div>
         <label class="theme-field">Visual theme <span>21 animated styles</span><select id="theme-select"><option value="code-editor">Code Editor · Original</option></select></label>
         <div id="theme-description" class="theme-description">Developer console lyric stream · default theme</div>
+        <div class="theme-preview" aria-labelledby="theme-preview-title">
+          <div class="theme-preview-head"><div><span class="preview-kicker">LIVE PREVIEW</span><strong id="theme-preview-title">See the motion before you render</strong></div><button id="preview-toggle" class="preview-toggle" type="button" aria-pressed="true">Pause</button></div>
+          <canvas id="theme-preview-canvas" width="960" height="540" aria-label="Animated preview of the selected theme"></canvas>
+          <div class="theme-preview-foot"><span id="preview-theme-name">Code Editor</span><span><i class="preview-live-dot"></i> Browser animation</span></div>
+        </div>
         <div id="render-feedback" class="feedback" role="status" aria-live="polite"></div>
         <button id="render-button" class="render-button" type="button"><span class="render-icon">✦</span><span>Generate lyric video</span><span class="button-arrow">↗</span></button>
       </section>

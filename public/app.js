@@ -14,10 +14,69 @@ const renderButton = $('#render-button');
 const video = $('#result-video');
 const themeSelect = $('#theme-select');
 const themeDescription = $('#theme-description');
+const previewCanvas = $('#theme-preview-canvas');
+const previewToggle = $('#preview-toggle');
+const previewThemeName = $('#preview-theme-name');
+const previewCtx = previewCanvas?.getContext('2d');
+let themeCatalog = [];
+let previewPlaying = true;
+let previewStartedAt = performance.now();
 let selectedTrack = null;
 let selectedMode = 'full';
 let activeJob = null;
 let pollTimer = null;
+
+function previewTheme() {
+  return themeCatalog.find((theme) => theme.id === themeSelect.value) || { id: themeSelect.value || 'code-editor', name: 'Code Editor', accentColor: '#fbbf24' };
+}
+function previewWrap(ctx, text, maxWidth) {
+  const words = text.split(' ');
+  const lines = [];
+  let line = '';
+  words.forEach((word) => {
+    const next = line ? `${line} ${word}` : word;
+    if (ctx.measureText(next).width > maxWidth && line) { lines.push(line); line = word; } else line = next;
+  });
+  if (line) lines.push(line);
+  return lines;
+}
+function drawThemePreview(now) {
+  if (!previewCtx) return;
+  const theme = previewTheme();
+  const ctx = previewCtx;
+  const w = previewCanvas.width;
+  const h = previewCanvas.height;
+  const t = (now - previewStartedAt) / 1000;
+  const id = theme.id;
+  const accent = theme.accentColor || '#fbbf24';
+  const gradient = ctx.createLinearGradient(0, 0, w, h);
+  const palettes = {
+    'minimal-studio': ['#f1eee8', '#d8d1c4'], 'typewriter-paper': ['#e9ddc4', '#cdbb9d'], 'newspaper-print': ['#e4dfd3', '#bfb6a4'],
+    'cinematic-gold': ['#050505', '#24180b'], 'sunset-vaporwave': ['#1b1447', '#ff896c'], 'ocean-wave': ['#031a2a', '#08718a'],
+    'comic-pop': ['#e94f37', '#f9b233'], 'retro-terminal': ['#020a05', '#06331a'], 'matrix-rain': ['#010503', '#032016'],
+    'fire-ember': ['#120605', '#681b09'], 'aurora-glass': ['#051e2a', '#2d124e'], 'prism-gradient': ['#24135f', '#0e7884'],
+  };
+  const colors = palettes[id] || (id === 'code-editor' ? ['#07101c', '#12365a'] : ['#08111f', '#1c2850']);
+  gradient.addColorStop(0, colors[0]); gradient.addColorStop(1, colors[1]); ctx.fillStyle = gradient; ctx.fillRect(0, 0, w, h);
+  ctx.save();
+  if (id === 'sunset-vaporwave') { ctx.strokeStyle = 'rgba(255,150,230,.35)'; for (let y = h * .68; y < h; y += 22) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); } for (let x = -w; x < w * 2; x += 72) { ctx.beginPath(); ctx.moveTo(w / 2, h * .62); ctx.lineTo(x, h); ctx.stroke(); } }
+  if (id === 'ocean-wave') { ctx.fillStyle = 'rgba(72,220,220,.22)'; ctx.beginPath(); ctx.moveTo(0, h); for (let x = 0; x <= w; x += 10) ctx.lineTo(x, h * .72 + Math.sin(x / 70 + t * 1.5) * 24); ctx.lineTo(w, h); ctx.fill(); }
+  if (['cyberpunk-neon', 'retro-terminal', 'matrix-rain', 'hud-telemetry', 'code-editor'].includes(id)) { ctx.strokeStyle = `${accent}35`; for (let y = 0; y < h; y += 8) { ctx.beginPath(); ctx.moveTo(0, y + ((t * 12) % 8)); ctx.lineTo(w, y + ((t * 12) % 8)); ctx.stroke(); } }
+  if (id === 'matrix-rain') { ctx.fillStyle = '#65ff9a'; ctx.font = '16px monospace'; for (let x = 18; x < w; x += 30) ctx.fillText(String.fromCharCode(0x30a0 + ((x * 7) % 80)), x, ((t * (30 + x % 50) * 10 + x * 5) % h)); }
+  if (id === 'fire-ember') { ctx.fillStyle = '#ff9b43'; for (let i = 0; i < 34; i += 1) { const x = (i * 83) % w; const y = h - ((t * (20 + i % 6) * 12 + i * 47) % (h * .85)); ctx.globalAlpha = .3 + (i % 5) / 10; ctx.beginPath(); ctx.arc(x, y, 2 + i % 4, 0, Math.PI * 2); ctx.fill(); } ctx.globalAlpha = 1; }
+  if (id === 'vinyl-spin') { ctx.translate(150, h / 2); ctx.rotate(t * .7); ctx.fillStyle = '#111116'; ctx.beginPath(); ctx.arc(0, 0, 92, 0, Math.PI * 2); ctx.fill(); ctx.strokeStyle = '#393943'; for (let r = 22; r < 92; r += 18) { ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.stroke(); } ctx.fillStyle = accent; ctx.beginPath(); ctx.arc(0, 0, 10, 0, Math.PI * 2); ctx.fill(); ctx.translate(-150, -h / 2); }
+  ctx.restore();
+  const light = ['minimal-studio', 'typewriter-paper', 'newspaper-print'].includes(id);
+  const panel = ['spotify-canvas', 'lo-fi-rain', 'aurora-glass', 'comic-pop', 'vinyl-spin'].includes(id);
+  const x = panel ? w * .23 : w * .11; const y = panel ? h * .2 : h * .25; const panelW = panel ? w * .64 : w * .78;
+  if (panel) { ctx.fillStyle = id === 'comic-pop' ? '#fff4c4' : 'rgba(4,10,18,.72)'; ctx.beginPath(); ctx.roundRect(x, y, panelW, h * .55, id === 'comic-pop' ? 4 : 20); ctx.fill(); ctx.strokeStyle = `${accent}99`; ctx.stroke(); }
+  ctx.fillStyle = light ? '#6d5d4a' : accent; ctx.font = '11px monospace'; ctx.fillText(id === 'code-editor' ? '> LYRIC_MOTION / LIVE PREVIEW' : `${theme.name.toUpperCase()} / LIVE PREVIEW`, x, y - 18);
+  ctx.fillStyle = light ? '#20242a' : '#fff'; ctx.globalAlpha = .96; ctx.font = id === 'comic-pop' ? 'bold 35px sans-serif' : 'bold 32px sans-serif'; ctx.textAlign = 'center';
+  const lines = previewWrap(ctx, 'Feel the rhythm in motion', panelW - 46); lines.forEach((line, index) => ctx.fillText(line, w / 2, y + h * .2 + index * 42 + Math.sin(t * 2 + index) * (id === 'karaoke-bounce' ? 4 : 0)));
+  ctx.globalAlpha = 1; ctx.textAlign = 'left'; ctx.fillStyle = accent; ctx.fillRect(x, h * .78, panelW * ((Math.sin(t * .8) + 1) / 2), 4); ctx.fillStyle = light ? '#6d5d4a' : 'rgba(255,255,255,.6)'; ctx.font = '10px monospace'; ctx.fillText('ANIMATED DEMO · NO RENDER REQUIRED', x, h * .88);
+  if (previewPlaying) requestAnimationFrame(drawThemePreview);
+}
+function restartThemePreview() { previewStartedAt = performance.now(); if (!previewPlaying) { previewPlaying = true; previewToggle.textContent = 'Pause'; previewToggle.setAttribute('aria-pressed', 'true'); } requestAnimationFrame(drawThemePreview); }
 
 function setFeedback(el, message, type = '') {
   el.textContent = message;
@@ -107,6 +166,7 @@ async function searchTrack(query) {
 }
 async function loadThemes() {
   const payload = await getJson('/api/themes');
+  themeCatalog = payload.themes || [];
   themeSelect.innerHTML = '';
   payload.themes.forEach((theme) => {
     const option = document.createElement('option');
@@ -119,8 +179,11 @@ async function loadThemes() {
 }
 function updateThemeDescription() {
   const option = themeSelect.options[themeSelect.selectedIndex];
+  const theme = previewTheme();
   const selected = option?.textContent || 'Code Editor · Original';
-  themeDescription.textContent = `${selected} · animated synchronized Canvas theme`;
+  themeDescription.textContent = `${theme.description || selected} · animated synchronized Canvas theme`;
+  previewThemeName.textContent = theme.name || selected;
+  restartThemePreview();
 }
 form.addEventListener('submit', async (event) => {
   event.preventDefault();
@@ -159,6 +222,7 @@ modeButtons.forEach((button) => button.addEventListener('click', () => {
   customFields.classList.toggle('hidden', selectedMode !== 'custom');
 }));
 themeSelect.addEventListener('change', updateThemeDescription);
+previewToggle.addEventListener('click', () => { previewPlaying = !previewPlaying; previewToggle.textContent = previewPlaying ? 'Pause' : 'Play'; previewToggle.setAttribute('aria-pressed', String(previewPlaying)); if (previewPlaying) { previewStartedAt = performance.now(); requestAnimationFrame(drawThemePreview); } });
 renderButton.addEventListener('click', async () => {
   if (!selectedTrack) return setFeedback(renderFeedback, 'Search for a track first.', 'error');
   const body = { q: queryInput.value.trim(), fps: Number($('#fps').value), quality: $('#quality').value, offsetMs: Number($('#offset').value) || 0, theme: themeSelect.value || 'code-editor' };
@@ -220,4 +284,4 @@ async function showResult(job) {
 }
 video.addEventListener('waiting', () => $('#video-loading').classList.remove('hidden'));
 video.addEventListener('playing', () => $('#video-loading').classList.add('hidden'));
-loadThemes().catch(() => { themeDescription.textContent = 'Code Editor · default theme'; });
+loadThemes().then(() => requestAnimationFrame(drawThemePreview)).catch(() => { themeDescription.textContent = 'Code Editor · default theme'; requestAnimationFrame(drawThemePreview); });
