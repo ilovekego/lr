@@ -2,9 +2,11 @@ import express from "express";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
-import { fetchSongLyrics } from "./lyricsService.js";
+import { fetchSongLyrics, fetchLyricsCandidates } from "./lyricsService.js";
+import { pickBestSyncPair } from "./syncMatcher.js";
 import {
   searchMusicTrack,
+  searchMusicCandidates,
   resolveAudioDownloadUrl,
   downloadAudioToFile,
 } from "./musicService.js";
@@ -32,8 +34,11 @@ app.get("/api/lyrics", async (req, res) => {
     const data = await fetchSongLyrics(q);
     console.log("[/api/lyrics] found:", data.found, "cues:", data.cues?.length || 0);
 
-    if (!data.found) {
-      return res.status(404).json({ error: "No lyrics found", query: q });
+    if (!data.found || !data.hasSyncedTimestamps) {
+      return res.status(404).json({
+        error: `No synced lyrics found for "${q}". Try searching "Song by Artist", or pick another song.`,
+        query: q,
+      });
     }
     return res.json(data);
   } catch (err) {
@@ -128,9 +133,50 @@ app.post("/api/render", (req, res) => {
 
     try {
       job.status = "fetching";
-      const lyricsData = await fetchSongLyrics(q);
-      if (!lyricsData.found) {
-        throw new Error(`No lyrics found for "${q}"`);
+      // Joint matching: score every (synced lyrics, audio) pair instead of
+      // taking one lyrics entry and forcing audio to fit it. LRCLIB holds
+      // many entries per song with different intro offsets; the pair that
+      // agrees on duration + version is the one that syncs.
+      const [lyricsCandidates, audioCandidates] = await Promise.all([
+        fetchLyricsCandidates(q),
+        searchMusicCandidates(q),
+      ]);
+      const pair = pickBestSyncPair(lyricsCandidates, audioCandidates, q);
+
+      let lyricsData;
+      let musicData;
+      if (pair) {
+        console.log(
+          `[job ${jobId}] sync pair: lyrics #${pair.lyrics.id} "${pair.lyrics.artistName} - ${pair.lyrics.trackName}" (${pair.lyrics.durationSec}s) + audio "${pair.audio.title}" (${pair.audio.durationSec}s) diff=${pair.durationDiffSec}s score=${Math.round(pair.score)} [${pair.reasons.join("; ")}]`
+        );
+        lyricsData = {
+          found: true,
+          hasSyncedTimestamps: true,
+          track: {
+            id: pair.lyrics.id,
+            trackName: pair.lyrics.trackName,
+            artistName: pair.lyrics.artistName,
+            albumName: pair.lyrics.albumName,
+            durationSec: pair.lyrics.durationSec,
+          },
+          cues: pair.lyrics.cues,
+        };
+        musicData = {
+          found: true,
+          exactMatch: pair.durationDiffSec !== null && pair.durationDiffSec <= 5,
+          durationDiffSec: pair.durationDiffSec,
+          syncWarning:
+            pair.durationDiffSec !== null && pair.durationDiffSec > 5
+              ? `Duration mismatch: audio ${pair.audio.durationSec}s vs lyrics ${pair.lyrics.durationSec}s (${pair.durationDiffSec}s diff)`
+              : null,
+          track: pair.audio,
+        };
+      } else {
+        // LRCLIB-only by design: without time-synced lyrics we cannot sync,
+        // so tell the user plainly instead of rendering estimated timing.
+        throw new Error(
+          `No synced lyrics found for "${q}". Try searching "Song by Artist", or pick another song.`
+        );
       }
 
       const rawLastCueEndSec =
@@ -151,17 +197,19 @@ app.post("/api/render", (req, res) => {
         `[job ${jobId}] lyrics loaded: "${lyricsArtist} - ${lyricsTitle}" | cues=${lyricsData.cues?.length || 0} | trackDur=${lyricsData.track?.durationSec ?? "n/a"}s | lastCueEnd=${lastCueEndSec ?? "n/a"}s | refDur=${referenceDurationSec ?? "n/a"}s`
       );
 
-      const musicData = await searchMusicTrack(q, referenceDurationSec, {
-        maxDiffSec: 5,
-        strict: true,
-      });
+      if (!musicData) {
+        musicData = await searchMusicTrack(q, referenceDurationSec, {
+          maxDiffSec: 5,
+          strict: true,
+        });
+      }
       if (!musicData.found || !musicData.track?.watchUrl) {
         throw new Error(
           musicData.syncWarning || `No matching music track found for "${q}"`
         );
       }
 
-      job.syncWarning = musicData.syncWarning;
+      job.syncWarning = musicData.syncWarning || job.syncWarning;
       job.track = {
         lyricsTrack: lyricsData.track,
         musicTrack: musicData.track,

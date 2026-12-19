@@ -1,4 +1,6 @@
-const LYRICS_API_BASE = "https://apiss.vinniedigitalhub.co.ke/search/lyrics";
+const LRCLIB_BASE = "https://lrclib.net/api";
+const LEGACY_LYRICS_API_BASE = "https://apiss.vinniedigitalhub.co.ke/search/lyrics";
+const USER_AGENT = "lr-lyrics-service/1.1 (sync-matching)";
 
 function parseTimestampMs(minStr, secStr, fracStr) {
   const min = Number(minStr);
@@ -8,17 +10,27 @@ function parseTimestampMs(minStr, secStr, fracStr) {
 }
 
 export function parseSyncedLyrics(syncedLyrics, trackDurationSec = 0) {
-  const lineRegex = /^\[(\d{2}):(\d{2})\.(\d{2,3})\]\s*(.*)$/;
+  // LRC lines: [mm:ss.xx] text. Also honour an [offset:ms] tag and
+  // multiple timestamps on one line ([00:12.40][00:45.10] Chorus).
+  let offsetMs = 0;
   const entries = [];
 
-  for (const rawLine of syncedLyrics.split(/\r?\n/)) {
-    const match = rawLine.trim().match(lineRegex);
-    if (!match) continue;
-
-    entries.push({
-      startMs: parseTimestampMs(match[1], match[2], match[3]),
-      text: match[4].trim(),
-    });
+  for (const rawLine of String(syncedLyrics || "").split(/\r?\n/)) {
+    const line = rawLine.trim();
+    const offsetMatch = line.match(/^\[offset:\s*(-?\d+)\s*\]$/i);
+    if (offsetMatch) {
+      offsetMs = Number(offsetMatch[1]) || 0;
+      continue;
+    }
+    const stamps = [...line.matchAll(/\[(\d{1,2}):(\d{2})\.(\d{2,3})\]/g)];
+    if (!stamps.length) continue;
+    const text = line.replace(/\[(\d{1,2}):(\d{2})\.(\d{2,3})\]/g, "").trim();
+    for (const stamp of stamps) {
+      entries.push({
+        startMs: Math.max(0, parseTimestampMs(stamp[1], stamp[2], stamp[3]) - offsetMs),
+        text,
+      });
+    }
   }
 
   entries.sort((a, b) => a.startMs - b.startMs);
@@ -49,15 +61,15 @@ export function parseSyncedLyrics(syncedLyrics, trackDurationSec = 0) {
 }
 
 export function buildFallbackCuesFromPlain(plainLyrics, trackDurationSec = 180) {
-  const lines = plainLyrics
+  const lines = String(plainLyrics || "")
     .split(/\r?\n/)
-    .map(l => l.trim())
+    .map((l) => l.trim())
     .filter(Boolean);
 
   if (!lines.length) return [];
 
   const totalMs = Math.max(30_000, trackDurationSec * 1000);
-  const weights = lines.map(l => Math.max(8, l.length));
+  const weights = lines.map((l) => Math.max(8, l.length));
   const weightSum = weights.reduce((acc, w) => acc + w, 0);
 
   let cursorMs = 0;
@@ -76,47 +88,115 @@ export function buildFallbackCuesFromPlain(plainLyrics, trackDurationSec = 180) 
   });
 }
 
-export async function fetchSongLyrics(query) {
-  const url = `${LYRICS_API_BASE}?q=${encodeURIComponent(query)}`;
+// "Song by Artist" / "Artist - Song" / free text -> { track, artist }
+export function parseSongQuery(query) {
+  const q = String(query || "").trim();
+  const byMatch = q.match(/^(.+?)\s+by\s+(.+)$/i);
+  if (byMatch) return { track: byMatch[1].trim(), artist: byMatch[2].trim() };
+  const dashMatch = q.match(/^(.+?)\s+-\s+(.+)$/);
+  if (dashMatch) return { artist: dashMatch[1].trim(), track: dashMatch[2].trim() };
+  return { track: q, artist: "" };
+}
+
+function toCandidate(item) {
+  const durationSec = Number(item?.duration) || 0;
+  const hasSynced =
+    typeof item?.syncedLyrics === "string" && item.syncedLyrics.trim().length > 0;
+  return {
+    id: item?.id ?? null,
+    trackName: item?.trackName || item?.name || "",
+    artistName: item?.artistName || "Unknown Artist",
+    albumName: item?.albumName || "",
+    durationSec,
+    hasSyncedTimestamps: hasSynced,
+    plainLyrics: item?.plainLyrics || "",
+    syncedLyrics: hasSynced ? item.syncedLyrics : "",
+    cues: hasSynced
+      ? parseSyncedLyrics(item.syncedLyrics, durationSec)
+      : buildFallbackCuesFromPlain(item?.plainLyrics || "", durationSec || 180),
+  };
+}
+
+async function lrclibSearch(params) {
+  const url = `${LRCLIB_BASE}/search?${new URLSearchParams(params)}`;
   const res = await fetch(url, {
-    headers: { Accept: "application/json" },
+    headers: { Accept: "application/json", "User-Agent": USER_AGENT },
+    signal: AbortSignal.timeout(20_000),
   });
+  if (!res.ok) throw new Error(`LRCLIB search failed with HTTP ${res.status}`);
+  const rows = await res.json();
+  return Array.isArray(rows) ? rows : [];
+}
 
-  if (!res.ok) {
-    throw new Error(`Lyrics upstream failed with HTTP ${res.status}`);
+// ALL lyrics candidates for a query, synced first. This replaces the old
+// single-result API: LRCLIB holds many entries per song with different
+// intro offsets, and picking result[0] is what put songs out of sync.
+export async function fetchLyricsCandidates(query) {
+  const { track, artist } = parseSongQuery(query);
+  const seen = new Map();
+
+  const searches = [];
+  if (artist) searches.push({ track_name: track, artist_name: artist });
+  searches.push({ q: query });
+  if (artist) searches.push({ q: `${track} ${artist}` });
+
+  for (const params of searches) {
+    try {
+      for (const row of await lrclibSearch(params)) {
+        if (row?.id != null && !seen.has(row.id)) seen.set(row.id, row);
+      }
+    } catch (err) {
+      console.warn(`[lyrics] LRCLIB search failed (${JSON.stringify(params)}): ${err.message}`);
+    }
+    // Enough candidates to score; don't hammer the API.
+    if (seen.size >= 20) break;
   }
 
-  const payload = await res.json();
-  const item = Array.isArray(payload?.result) ? payload.result[0] : payload?.result;
+  let candidates = [...seen.values()].map(toCandidate);
 
-  if (!payload?.status || !item) {
-    return {
-      found: false,
-      query,
-      track: null,
-      cues: [],
-      hasSyncedTimestamps: false,
-    };
+  // Legacy single-result API only as a last resort when LRCLIB has nothing.
+  if (!candidates.length) {
+    try {
+      const res = await fetch(`${LEGACY_LYRICS_API_BASE}?q=${encodeURIComponent(query)}`, {
+        headers: { Accept: "application/json" },
+        signal: AbortSignal.timeout(20_000),
+      });
+      if (res.ok) {
+        const payload = await res.json();
+        const items = Array.isArray(payload?.result) ? payload.result : [payload?.result];
+        candidates = items.filter(Boolean).map(toCandidate);
+      }
+    } catch (err) {
+      console.warn(`[lyrics] legacy lyrics API failed: ${err.message}`);
+    }
   }
 
-  const durationSec = Number(item.duration) || 0;
-  const hasSynced = typeof item.syncedLyrics === "string" && item.syncedLyrics.trim().length > 0;
-  const cues = hasSynced
-    ? parseSyncedLyrics(item.syncedLyrics, durationSec)
-    : buildFallbackCuesFromPlain(item.plainLyrics || "", durationSec || 180);
+  // Synced candidates first; plain-only entries keep estimated cues and
+  // are only used when nothing synced exists at all.
+  candidates.sort((a, b) => Number(b.hasSyncedTimestamps) - Number(a.hasSyncedTimestamps));
+  return candidates;
+}
+
+export async function fetchSongLyrics(query) {
+  const candidates = await fetchLyricsCandidates(query);
+  const item = candidates[0] || null;
+
+  if (!item) {
+    return { found: false, query, track: null, cues: [], hasSyncedTimestamps: false };
+  }
 
   return {
     found: true,
     query,
-    hasSyncedTimestamps: hasSynced,
+    hasSyncedTimestamps: item.hasSyncedTimestamps,
     track: {
-      id: item.id ?? null,
+      id: item.id,
       trackName: item.trackName || query,
-      artistName: item.artistName || "Unknown Artist",
-      albumName: item.albumName || "",
-      durationSec,
+      artistName: item.artistName,
+      albumName: item.albumName,
+      durationSec: item.durationSec,
     },
-    plainLyrics: item.plainLyrics || "",
-    cues,
+    plainLyrics: item.plainLyrics,
+    cues: item.cues,
   };
 }

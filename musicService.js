@@ -42,6 +42,7 @@ const AVOID_KEYWORDS = [
   "instrumental",
   "reaction",
   "behind the scenes",
+  "extended",
 ];
 
 function sleep(ms) {
@@ -469,4 +470,39 @@ export async function downloadAudioToFile(audioUrl, destPath) {
 
   await pipeline(Readable.fromWeb(res.body), fs.createWriteStream(destPath));
   return destPath;
+}
+// ALL audio candidates for a query (deduped across the clean-audio and
+// raw searches), for joint scoring against lyrics candidates.
+export async function searchMusicCandidates(query) {
+  const queriesToTry = /\b(audio|lyric|lyrics|topic|official)\b/i.test(query)
+    ? [query]
+    : [`${query} audio`, query];
+
+  const seen = new Map();
+  for (const q of queriesToTry) {
+    try {
+      const url = `${MUSIC_SEARCH_BASE}?q=${encodeURIComponent(q)}`;
+      const res = await fetch(url, {
+        headers: { Accept: "application/json" },
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!res.ok) continue;
+      const payload = await res.json();
+      for (const item of payload?.results || []) {
+        const key = item?.url || item?.id;
+        if (!key || seen.has(key)) continue;
+        seen.set(key, {
+          id: item.id,
+          title: item.title || "",
+          artist: item.author || "",
+          durationSec: Number(item.duration) || 0,
+          watchUrl: item.url,
+          views: Number(item.views) || 0,
+        });
+      }
+    } catch (err) {
+      console.warn(`[music/candidates] search failed for "${q}": ${err.message}`);
+    }
+  }
+  return [...seen.values()];
 }
