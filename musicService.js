@@ -4,7 +4,8 @@ import crypto from "node:crypto";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
-const MUSIC_SEARCH_BASE = "https://novaph-1b238be991fe.herokuapp.com/api/search";
+const MUSIC_SEARCH_BASE =
+  process.env.MUSIC_SEARCH_BASE?.trim() || "https://novaplay.apps.sadenet.tech/api/search";
 const SAVETUBE_KEY_HEX =
   process.env.SAVETUBE_KEY_HEX || "C5D58EF67A7584E4A29F6C35BBC4EB12";
 const RANDOM_CDN_URL = "https://media.savetube.vip/api/random-cdn";
