@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { runFfmpeg } from "./ffmpegRunner.js";
 import { createCanvas } from "@napi-rs/canvas";
 
 const WIDTH = 1280;
@@ -150,10 +150,15 @@ export async function renderThemeLyricVideo({ theme = "code-editor", cues, track
   const totalSec = Math.max(1, requestedEnd !== null ? requestedEnd - safeStart : Number(durationSec) || Number(track?.durationSec) || 60);
   const canvas = createCanvas(WIDTH, HEIGHT); const ctx = canvas.getContext("2d");
   const args = ["-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", `${WIDTH}x${HEIGHT}`, "-r", String(fps), "-i", "pipe:0", "-ss", String(safeStart), "-i", audioPath, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-c:a", "aac", "-b:a", "128k", "-t", String(totalSec), "-shortest", outputPath];
-  const ffmpeg = spawn("ffmpeg", args, { stdio: ["pipe", "ignore", "pipe"] }); let stderr = ""; ffmpeg.stderr.on("data", (chunk) => { stderr += chunk.toString(); });
-  const done = new Promise((resolve, reject) => { ffmpeg.on("error", reject); ffmpeg.on("close", (code) => code === 0 ? resolve() : reject(new Error(`FFmpeg exited with code ${code}: ${stderr.slice(-400)}`))); });
   const totalFrames = Math.ceil(totalSec * fps);
-  for (let frame = 0; frame < totalFrames; frame += 1) { const currentMs = frame / fps * 1000; const syncMs = Math.max(0, safeStart * 1000 + currentMs - offsetMs); drawThemeFrame(ctx, { theme: selected, cues: Array.isArray(cues) ? cues : [], currentMs, syncMs, totalMs: totalSec * 1000, track }); const buffer = canvas.data(); if (!ffmpeg.stdin.write(buffer)) await new Promise((resolve) => ffmpeg.stdin.once("drain", resolve)); }
-  ffmpeg.stdin.end(); await done;
+  function* frames() {
+    for (let frame = 0; frame < totalFrames; frame += 1) {
+      const currentMs = frame / fps * 1000;
+      const syncMs = Math.max(0, safeStart * 1000 + currentMs - offsetMs);
+      drawThemeFrame(ctx, { theme: selected, cues: Array.isArray(cues) ? cues : [], currentMs, syncMs, totalMs: totalSec * 1000, track });
+      yield canvas.data();
+    }
+  }
+  await runFfmpeg(args, frames());
   return { outputPath, durationSec: totalSec, fps, offsetMs, startSec: safeStart, endSec: requestedEnd, frames: totalFrames, theme: selected.id };
 }

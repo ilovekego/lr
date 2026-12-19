@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { runFfmpeg } from "./ffmpegRunner.js";
 import { createCanvas } from "@napi-rs/canvas";
 
 const WIDTH = 1280;
@@ -501,34 +501,15 @@ export async function renderCodeEditorLyricVideo({
     outputPath,
   ];
 
-  const ffmpeg = spawn("ffmpeg", ffmpegArgs, { stdio: ["pipe", "ignore", "pipe"] });
-  let stderrLog = "";
-  ffmpeg.stderr.on("data", (chunk) => {
-    stderrLog += chunk.toString();
-  });
-
-  const done = new Promise((resolve, reject) => {
-    ffmpeg.on("error", reject);
-    ffmpeg.on("close", (code) => {
-      if (code === 0) resolve();
-      else reject(new Error(`FFmpeg exited with code ${code}: ${stderrLog.slice(-400)}`));
-    });
-  });
-
-  for (let frame = 0; frame < totalFrames; frame++) {
-    const currentMs = (frame / fps) * 1000;
-    const syncMs = Math.max(0, safeStartSec * 1000 + currentMs - offsetMs);
-
-    drawEditorFrame(ctx, { cues, currentMs, syncMs, totalMs, track });
-
-    const buf = canvas.data();
-    if (!ffmpeg.stdin.write(buf)) {
-      await new Promise((r) => ffmpeg.stdin.once("drain", r));
+  function* frames() {
+    for (let frame = 0; frame < totalFrames; frame++) {
+      const currentMs = (frame / fps) * 1000;
+      const syncMs = Math.max(0, safeStartSec * 1000 + currentMs - offsetMs);
+      drawEditorFrame(ctx, { cues, currentMs, syncMs, totalMs, track });
+      yield canvas.data();
     }
   }
-
-  ffmpeg.stdin.end();
-  await done;
+  await runFfmpeg(ffmpegArgs, frames());
 
   return {
     outputPath,

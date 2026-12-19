@@ -120,14 +120,18 @@ function addLog(text, active = false) {
     log.appendChild(line);
   }
   line.className = `log-line${active ? ' active' : ''}`;
-  line.innerHTML = `<span></span> ${text}`;
+  line.replaceChildren(document.createElement('span'), document.createTextNode(' ' + String(text)));
 }
 function updateProgress(status) {
-  const stages = { queued: ['Queued in render lane', 12], fetching: ['Finding synchronized assets', 27], downloading: ['Preparing matched audio', 49], rendering: ['Drawing frames and encoding MP4', 76], done: ['Export complete', 100], failed: ['Render stopped', 100] };
+  const stages = { queued: ['Queued in render lane', 12], fetching: ['Finding synchronized assets', 27], downloading: ['Preparing matched audio', 49], rendering: ['Drawing frames and encoding MP4', 76], done: ['Export complete', 100], failed: ['Render stopped', null] };
   const [label, percent] = stages[status] || ['Checking render status', 8];
   $('#progress-stage').textContent = label;
-  $('#progress-percent').textContent = `${percent}%`;
-  $('#progress-bar').style.width = `${percent}%`;
+  if (status === 'failed') {
+    $('#progress-percent').textContent = 'Failed';
+  } else {
+    $('#progress-percent').textContent = `${percent}%`;
+    $('#progress-bar').style.width = `${percent}%`;
+  }
   if (status === 'queued') addLog('Render accepted — waiting for an available worker', true);
   if (status === 'fetching') addLog('Syncing song metadata and timing cues', true);
   if (status === 'downloading') addLog('Downloading the clean audio source', true);
