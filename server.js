@@ -3,7 +3,11 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { fetchSongLyrics, fetchLyricsCandidates } from "./lyricsService.js";
-import { pickBestSyncPair } from "./syncMatcher.js";
+import {
+  pickBestSyncPair,
+  deriveCanonicalGuesses,
+  lyricsCoverGuess,
+} from "./syncMatcher.js";
 import {
   searchMusicTrack,
   searchMusicCandidates,
@@ -137,10 +141,32 @@ app.post("/api/render", (req, res) => {
       // taking one lyrics entry and forcing audio to fit it. LRCLIB holds
       // many entries per song with different intro offsets; the pair that
       // agrees on duration + version is the one that syncs.
-      const [lyricsCandidates, rawAudioCandidates] = await Promise.all([
+      let [lyricsCandidates, rawAudioCandidates] = await Promise.all([
         fetchLyricsCandidates(q),
         searchMusicCandidates(q),
       ]);
+      // Loose lyric-phrase queries can resolve in LRCLIB to a cover echoing
+      // the phrase ("we live we love we lie" -> Jackson Lewis) while the
+      // audio results point at the real song. When a canonical
+      // "Artist - Title" repeats across audio titles but no synced lyrics
+      // candidate is that song, pull its lyrics into the pool too.
+      const guesses = deriveCanonicalGuesses(rawAudioCandidates);
+      const topGuess = guesses[0];
+      if (topGuess && topGuess.count >= 3 && !lyricsCoverGuess(lyricsCandidates, topGuess)) {
+        const seenIds = new Set(lyricsCandidates.map((c) => c.id));
+        for (const guess of guesses) {
+          const extra = await fetchLyricsCandidates(guess.query);
+          for (const c of extra) {
+            if (!seenIds.has(c.id)) {
+              seenIds.add(c.id);
+              lyricsCandidates.push(c);
+            }
+          }
+        }
+        console.log(
+          `[job ${jobId}] phrase-query expansion via "${topGuess.query}" (x${topGuess.count}): lyrics pool now ${lyricsCandidates.length}`
+        );
+      }
       // Also search audio by the canonical track/artist LRCLIB resolved,
       // so a loose user query ("we live we love we lie") cannot drag the
       // matcher to a refix/re-upload that merely echoes the query words.

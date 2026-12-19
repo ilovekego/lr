@@ -162,3 +162,34 @@ export function pickBestSyncPair(lyricsCandidates, audioCandidates, query) {
   }
   return best;
 }
+
+// A loose lyric-phrase query ("we live we love we lie") can resolve in
+// LRCLIB to a cover whose title echoes the phrase, while the audio results
+// clearly point at the real song ("Alan Walker - The Spectre" x8). Derive
+// canonical "Artist - Title" guesses from repeated audio titles so the
+// caller can pull that song's synced lyrics into the candidate pool.
+export function deriveCanonicalGuesses(audioCandidates, limit = 3) {
+  const counts = new Map();
+  for (const a of audioCandidates || []) {
+    const m = String(a?.title || "").match(/^(.{2,40}?)\s*[-–]\s*(.{2,60}?)(?:\s*\(|\s*\[|$)/);
+    if (!m) continue;
+    const artist = m[1].trim();
+    const title = m[2].trim();
+    const key = `${artist} - ${title}`;
+    const entry = counts.get(key) || { artist, title, query: key, count: 0 };
+    entry.count += 1;
+    counts.set(key, entry);
+  }
+  return [...counts.values()].sort((a, b) => b.count - a.count).slice(0, limit);
+}
+
+// True when some synced lyrics candidate already is the guessed song, so
+// no extra LRCLIB lookup is needed (normal "Song by Artist" searches).
+export function lyricsCoverGuess(lyricsCandidates, guess) {
+  return (lyricsCandidates || []).some(
+    (c) =>
+      c.hasSyncedTimestamps &&
+      overlapRatio(guess.artist, c.artistName) >= 0.5 &&
+      overlapRatio(guess.title, c.trackName) >= 0.5
+  );
+}
