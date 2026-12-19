@@ -137,10 +137,27 @@ app.post("/api/render", (req, res) => {
       // taking one lyrics entry and forcing audio to fit it. LRCLIB holds
       // many entries per song with different intro offsets; the pair that
       // agrees on duration + version is the one that syncs.
-      const [lyricsCandidates, audioCandidates] = await Promise.all([
+      const [lyricsCandidates, rawAudioCandidates] = await Promise.all([
         fetchLyricsCandidates(q),
         searchMusicCandidates(q),
       ]);
+      // Also search audio by the canonical track/artist LRCLIB resolved,
+      // so a loose user query ("we live we love we lie") cannot drag the
+      // matcher to a refix/re-upload that merely echoes the query words.
+      const canonical = lyricsCandidates.find((c) => c.hasSyncedTimestamps);
+      const canonicalQuery = canonical
+        ? `${canonical.artistName} ${canonical.trackName}`
+        : null;
+      const canonicalAudio =
+        canonicalQuery && canonicalQuery.toLowerCase() !== q.toLowerCase()
+          ? await searchMusicCandidates(canonicalQuery)
+          : [];
+      const audioByUrl = new Map();
+      for (const a of [...rawAudioCandidates, ...canonicalAudio]) {
+        const key = a.watchUrl || a.id;
+        if (key && !audioByUrl.has(key)) audioByUrl.set(key, a);
+      }
+      const audioCandidates = [...audioByUrl.values()];
       const pair = pickBestSyncPair(lyricsCandidates, audioCandidates, q);
 
       let lyricsData;
