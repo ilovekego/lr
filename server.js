@@ -152,6 +152,7 @@ app.post("/api/render", (req, res) => {
       // candidate is that song, pull its lyrics into the pool too.
       const guesses = deriveCanonicalGuesses(rawAudioCandidates);
       const topGuess = guesses[0];
+      let expansionGuess = null;
       if (topGuess && topGuess.count >= 3 && !lyricsCoverGuess(lyricsCandidates, topGuess)) {
         const seenIds = new Set(lyricsCandidates.map((c) => c.id));
         for (const guess of guesses) {
@@ -163,6 +164,7 @@ app.post("/api/render", (req, res) => {
             }
           }
         }
+        expansionGuess = topGuess;
         console.log(
           `[job ${jobId}] phrase-query expansion via "${topGuess.query}" (x${topGuess.count}): lyrics pool now ${lyricsCandidates.length}`
         );
@@ -184,7 +186,9 @@ app.post("/api/render", (req, res) => {
         if (key && !audioByUrl.has(key)) audioByUrl.set(key, a);
       }
       const audioCandidates = [...audioByUrl.values()];
-      const pair = pickBestSyncPair(lyricsCandidates, audioCandidates, q);
+      const pair = pickBestSyncPair(lyricsCandidates, audioCandidates, q, {
+        preferredGuess: expansionGuess,
+      });
 
       let lyricsData;
       let musicData;

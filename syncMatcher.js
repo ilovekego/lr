@@ -139,7 +139,7 @@ export function scoreSyncPair(lyrics, audio, query, context = {}) {
   return { score, durationDiffSec, reasons };
 }
 
-export function pickBestSyncPair(lyricsCandidates, audioCandidates, query) {
+export function pickBestSyncPair(lyricsCandidates, audioCandidates, query, options = {}) {
   const synced = (lyricsCandidates || []).filter((c) => c.hasSyncedTimestamps);
   const audios = (audioCandidates || []).filter(
     (a) => Number(a?.durationSec) > 0 && Number(a?.durationSec) <= 900
@@ -154,7 +154,19 @@ export function pickBestSyncPair(lyricsCandidates, audioCandidates, query) {
   let best = null;
   for (const lyrics of synced) {
     for (const audio of audios) {
-      const { score, durationDiffSec, reasons } = scoreSyncPair(lyrics, audio, query, context);
+      let { score, durationDiffSec, reasons } = scoreSyncPair(lyrics, audio, query, context);
+      // When phrase-query expansion fired, audio titles overwhelmingly
+      // point at the canonical song; a cover echoing the query phrase
+      // must not outscore it on duration alone.
+      if (options.preferredGuess) {
+        if (lyricsCoverGuess([lyrics], options.preferredGuess)) {
+          score -= 700;
+          reasons = [...reasons, "canonical guess match"];
+        } else {
+          score += 700;
+          reasons = [...reasons, "not canonical guess"];
+        }
+      }
       if (!best || score < best.score) {
         best = { lyrics, audio, score, durationDiffSec, reasons };
       }
