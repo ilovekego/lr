@@ -115,17 +115,27 @@ function drawThemeFrame(ctx, { theme, cues, currentMs, syncMs, totalMs, track })
   if (id === "minimal-studio" || id === "typewriter-paper" || id === "newspaper-print") { ctx.fillStyle = "#8c7960"; ctx.font = "18px sans-serif"; ctx.fillText(`${artist.toUpperCase()}  /  ${title}`, x, 110); ctx.fillRect(x, 130, 160, 4); }
   if (id === "cinematic-gold") { ctx.fillStyle = accent; ctx.font = "20px serif"; ctx.fillText(`${artist.toUpperCase()}  —  ${title}`, 110, 120); ctx.fillStyle = "#3a2814"; ctx.fillRect(100, 590, 1080, 2); }
   if (id === "retro-terminal" || id === "typewriter-paper") { ctx.fillStyle = accent; ctx.font = "18px monospace"; ctx.fillText(id === "retro-terminal" ? `> PLAYING ${title}` : `TRACK: ${title}`, x, 105); }
-  const lyricText = cue?.text || "";
+  // Instrumental gap (intro / beat break / outro): show beats, not a blank
+  // or slow-stretched lyric. Cue ends are capped in lyricsService.
+  let instrumental = false;
+  if (!cue && cues.length) {
+    const next = cues.find((c) => c.startMs > syncMs) || null;
+    const prev = [...cues].reverse().find((c) => c.endMs <= syncMs) || null;
+    const gapStart = prev ? prev.endMs : 0;
+    instrumental = next ? next.startMs - gapStart >= 3000 && (prev || next.startMs >= 4000) : Boolean(prev);
+  }
+  const beatDots = [0, 1, 2, 3].map((i) => (i === Math.floor(currentMs / 450) % 4 ? "●" : "○")).join(" ");
+  const lyricText = cue?.text || (instrumental ? `♪ Instrumental ♪\n${beatDots}` : "");
   const progress = cue ? Math.max(0, Math.min(1, (syncMs - cue.startMs) / Math.max(1, cue.endMs - cue.startMs))) : 0;
   ctx.font = id === "comic-pop" ? "bold 58px sans-serif" : id === "cinematic-gold" ? "52px Georgia, serif" : id === "typewriter-paper" || id === "retro-terminal" ? "bold 44px monospace" : "bold 56px sans-serif";
-  const lines = wrap(ctx, lyricText, w - 100);
+  const lines = instrumental && !cue ? ["♪ Instrumental ♪", beatDots] : wrap(ctx, lyricText, w - 100);
   const lineH = id === "comic-pop" ? 70 : 66;
   const startY = y + 170 - ((lines.length - 1) * lineH) / 2;
   ctx.textAlign = "center";
   lines.forEach((line, lineIndex) => {
     const yy = startY + lineIndex * lineH + Math.sin(p * 2 + lineIndex) * (id === "karaoke-bounce" ? 4 : 0);
     if (id === "karaoke-bounce") { ctx.fillStyle = "rgba(255,255,255,.28)"; ctx.fillText(line, WIDTH / 2, yy); ctx.save(); ctx.beginPath(); ctx.rect(0, yy - 58, WIDTH * progress, 70); ctx.clip(); ctx.fillStyle = accent; ctx.fillText(line, WIDTH / 2, yy); ctx.restore(); }
-    else { ctx.fillStyle = id === "minimal-studio" || id === "typewriter-paper" || id === "newspaper-print" ? "#20242a" : accent; ctx.globalAlpha = cue ? .95 : .35; ctx.fillText(line, WIDTH / 2, yy); ctx.globalAlpha = 1; }
+    else { ctx.fillStyle = id === "minimal-studio" || id === "typewriter-paper" || id === "newspaper-print" ? "#20242a" : accent; ctx.globalAlpha = cue || instrumental ? .95 : .35; ctx.fillText(line, WIDTH / 2, yy); ctx.globalAlpha = 1; }
   });
   ctx.textAlign = "left";
   if (id === "matrix-rain" || id === "cyberpunk-neon" || id === "hud-telemetry") { ctx.fillStyle = accent; ctx.fillRect(150, 570, 980 * (currentMs / Math.max(1, totalMs)), 4); }

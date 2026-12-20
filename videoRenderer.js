@@ -57,6 +57,20 @@ function getAnchorCueIndex(cues, syncMs) {
   return lastStarted >= 0 ? lastStarted : 0;
 }
 
+// Between cues (intro / beat break / outro) with a real gap: renderers show
+// an instrumental state instead of stretching the previous lyric.
+function getInstrumentalState(cues, syncMs) {
+  if (!Array.isArray(cues) || cues.length === 0) return null;
+  if (getActiveCue(cues, syncMs).cue) return null;
+  const next = cues.find((cue) => cue.startMs > syncMs) || null;
+  const prev = [...cues].reverse().find((cue) => cue.endMs <= syncMs) || null;
+  const gapStart = prev ? prev.endMs : 0;
+  const gapEnd = next ? next.startMs : null;
+  if (gapEnd !== null && gapEnd - gapStart < 3000) return null;
+  if (!prev && gapEnd !== null && gapEnd < 4000) return null; // short intro
+  return { gapStart, gapEnd, next };
+}
+
 function escapeJsString(str) {
   return String(str || "")
     .replace(/\\/g, "\\\\")
@@ -316,7 +330,7 @@ function drawEditorFrame(ctx, { cues, currentMs, syncMs, totalMs, track }) {
 
     if (isCurrent) {
       const span = Math.max(1, currentCue.endMs - currentCue.startMs);
-      const typingSpan = Math.max(450, span * 0.72);
+      const typingSpan = Math.min(4500, Math.max(450, span * 0.72));
       const progressInCue = Math.min(
         1,
         Math.max(0, (syncMs - currentCue.startMs) / typingSpan)
@@ -380,6 +394,39 @@ function drawEditorFrame(ctx, { cues, currentMs, syncMs, totalMs, track }) {
     ctx.restore();
   }
 
+  // Instrumental break: beats indicator in the active slot, next lyric
+  // appears at its own timestamp instead of slow-revealing across the gap.
+  const instrumental = getInstrumentalState(safeCues, syncMs);
+  if (instrumental) {
+    const y = streamTopY + activeSlotOffset * rowHeight;
+    const beat = Math.floor(currentMs / 450) % 4;
+    const dots = [0, 1, 2, 3].map((i) => (i === beat ? "●" : "○")).join(" ");
+    ctx.save();
+    ctx.fillStyle = "rgba(10, 22, 34, 0.96)";
+    ctx.fillRect(padX, y - 42, boxW, 160);
+    ctx.fillStyle = "rgba(56, 189, 248, 0.12)";
+    ctx.fillRect(padX, y - 42, boxW, 160);
+    ctx.fillStyle = "#38bdf8";
+    ctx.fillRect(padX, y - 42, 5, 160);
+    ctx.font = "26px Consolas, 'Courier New', monospace";
+    ctx.fillStyle = "#c084fc";
+    ctx.fillText(`    emit("${formatClock(syncMs)}", "`, codeX, y - 4);
+    ctx.font = "bold 44px Consolas, 'Courier New', monospace";
+    ctx.fillStyle = "#38bdf8";
+    ctx.fillText(`♪ Instrumental ♪  ${dots}`, codeX + 28, y + 52);
+    ctx.font = "22px Consolas, 'Courier New', monospace";
+    ctx.fillStyle = "#6b7280";
+    ctx.fillText(
+      instrumental.next
+        ? `    // beats... next lyric at ${formatClock(instrumental.next.startMs)}`
+        : `    // beats... outro`,
+      codeX,
+      y + 92
+    );
+    ctx.restore();
+    activeLineCount = Math.max(activeLineCount, 2);
+  }
+
   // Closing function code lines just above the bottom telemetry bar
   const closeLines = [
     {
@@ -414,7 +461,7 @@ function drawEditorFrame(ctx, { cues, currentMs, syncMs, totalMs, track }) {
     ? `ACTIVE CUE #${activeIndex + 1}/${safeCues.length}  |  WINDOW ${formatClock(
         activeCue.startMs
       )} -> ${formatClock(activeCue.endMs)}  |  SYNC ${Math.round(syncMs)}ms`
-    : `IDLE / BETWEEN CUES  |  SYNC ${Math.round(syncMs)}ms  |  TOTAL ${formatClock(
+    : `${instrumental ? "INSTRUMENTAL / BEATS" : "IDLE / BETWEEN CUES"}  |  SYNC ${Math.round(syncMs)}ms  |  TOTAL ${formatClock(
         totalMs
       )}`;
   if (activeLineCount <= 3) {

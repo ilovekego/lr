@@ -46,7 +46,18 @@ export function parseSyncedLyrics(syncedLyrics, trackDurationSec = 0) {
         ? Math.max(current.startMs + 2500, trackDurationSec * 1000)
         : current.startMs + 3500;
 
-    const endMs = next ? Math.max(current.startMs + 500, next.startMs) : fallbackEnd;
+    let endMs = next ? Math.max(current.startMs + 500, next.startMs) : fallbackEnd;
+
+    // Instrumental break: a cue's end defaults to the next line's start, so a
+    // line before a long beat pause would "sing" across the whole break and
+    // reveal in slow motion. Cap its display end at a plausible singing
+    // duration (by line length); the rest is a gap the renderers show as an
+    // instrumental state. Normal line spacing is untouched.
+    const gapMs = endMs - current.startMs;
+    if (gapMs > 6500) {
+      const singMs = Math.min(6000, Math.max(2200, current.text.length * 95));
+      if (gapMs - singMs > 3000) endMs = current.startMs + singMs;
+    }
 
     cues.push({
       index: cues.length,
